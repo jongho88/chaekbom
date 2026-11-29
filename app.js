@@ -38,7 +38,21 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
+// 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
+const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
+const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
+const KAKAO_SDK_SRI = 'sha384-zt/G7/KfaRQ9dT/QIkS0ujMtzouJqzuSJcXVQu50x0rl/+mD1dc70AeOejVbMD9E';
+let kakaoReady = false, kakaoLoading = false;
+function prepKakao() {
+  if (kakaoReady || kakaoLoading) return;
+  kakaoLoading = true;
+  const s = document.createElement('script');
+  s.src = KAKAO_SDK; s.integrity = KAKAO_SDK_SRI; s.crossOrigin = 'anonymous';
+  s.onload = () => { try { if (!Kakao.isInitialized()) Kakao.init(KAKAO_JS_KEY); kakaoReady = true; } catch (e) { console.warn(e); } kakaoLoading = false; };
+  s.onerror = () => { kakaoLoading = false; };
+  document.head.appendChild(s);
+}
 const viaProxy = (u) => SEARCH_PROXY.replace(/\/$/, '') + '/img?url=' + encodeURIComponent(u);
 const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
@@ -640,7 +654,7 @@ VIEWS.settings = () => {
         <button class="btn" data-act="shareApp">${ICON.share}카톡으로 보내기</button>
         <button class="btn ghost" data-act="copyLink">링크 복사</button>
       </div>
-      <p class="small muted" style="margin:10px 0 0">카톡으로 보내기를 누르면 공유 창이 열려요. 거기서 <b>카카오톡</b>을 고르면 돼요.</p>
+      <p class="small muted" style="margin:10px 0 0">카카오톡이 열리면 보낼 사람이나 채팅방을 고르면 돼요.</p>
     </div></section>
 
   <section class="sec"><div class="sec-h"><h2>${SEC.sprout}독서 목표</h2></div>
@@ -697,6 +711,7 @@ function render() {
   $('#fab').setAttribute('aria-label', view === 'quotes' ? '문장 추가하기' : '책 추가하기');
   if (view === 'shelf') renderShelfList();
   if (view === 'quotes') renderQuoteList();
+  if (view === 'settings') prepKakao();
   if (h !== S.lastRoute) { window.scrollTo(0, 0); S.lastRoute = h; }
 }
 
@@ -1441,6 +1456,22 @@ const ACTS = {
   setTheme: async (el) => { S.settings.theme = el.dataset.t; await saveSettings(); applyTheme(); render(); toast(el.dataset.t === 'store' ? '깔끔한 서점으로 바꿨어요' : '봄 들판으로 바꿨어요 🌱'); },
   shareApp: async () => {
     const url = appUrl();
+    if (kakaoReady) {
+      try {
+        const link = { mobileWebUrl: url, webUrl: url };
+        Kakao.Share.sendDefault({
+          objectType: 'feed',
+          content: {
+            title: '책봄 — 나만의 책장',
+            description: '책을 읽고, 서평을 남기고, 읽은 책을 가꾸는 나만의 책장',
+            imageUrl: new URL('og-image-v2.png', url).href, imageWidth: 1200, imageHeight: 630,
+            link,
+          },
+          buttons: [{ title: '책봄 열기', link }],
+        });
+        return;
+      } catch (e) { console.warn(e); }
+    }
     const data = { title: '책봄', text: '책을 읽고 서평을 남기는 나만의 책장, 책봄이에요.', url };
     if (navigator.share) {
       try { await navigator.share(data); return; } catch (e) { if (e.name === 'AbortError') return; }
