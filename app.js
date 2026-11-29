@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '2.3';
+const APP_VERSION = '2.4';
 // 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
 const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
 const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
@@ -511,6 +511,9 @@ VIEWS.book = (id) => {
       <div class="field" style="margin:0"><label for="f-end">다 읽은 날</label><input class="inp" id="f-end" type="date" data-bf="endDate" value="${esc(b.endDate || '')}"></div>
     </div></div></section>` : ''}
 
+  ${b.gift ? `<section class="sec"><div class="card gift-note"><div class="small muted">${b.gift.from ? `${esc(b.gift.from)}님이 추천한 책` : '추천받은 책'}</div>
+    ${b.gift.rating ? starsHTML(b.gift.rating, false, 15) : ''}${b.gift.oneLine ? `<div class="gift-q">“${esc(b.gift.oneLine)}”</div>` : ''}</div></section>` : ''}
+
   <section class="sec">
     <div class="sec-h"><h2>${SEC.star}나의 서평</h2><span class="saved" id="savedMark">저장됨 ✓</span></div>
     <div class="card">
@@ -712,6 +715,7 @@ function render() {
   if (view === 'shelf') renderShelfList();
   if (view === 'quotes') renderQuoteList();
   if (view === 'settings') prepKakao();
+  prepKakao();
   if (h !== S.lastRoute) { window.scrollTo(0, 0); S.lastRoute = h; }
 }
 
@@ -986,7 +990,7 @@ async function cacheCover(id, url) {
       if (!blob.type.startsWith('image/')) continue;
       const data = await resizeImage(blob, 420);
       const b = getBook(id);
-      if (b && b.cover === url) { b.cover = data; await saveBook(b); }
+      if (b && b.cover === url) { b.coverUrl = url; b.cover = data; await saveBook(b); }
       return;
     } catch { /* 이 서버가 허용하지 않으면 주소 그대로 둠 */ }
   }
@@ -1099,7 +1103,8 @@ function openCard({ bookId, quoteId }) {
       <div class="field" style="margin-bottom:6px"><label for="lt-note">전하고 싶은 한마디 (선택)</label><input class="inp read" id="lt-note" data-letter="note" maxlength="60" placeholder="예) 요즘 네 생각이 나서 이 책을 골랐어."></div>
     </div>
     <div class="card-preview" id="cardPreview"><div class="loading">카드를 그리고 있어요…</div></div>
-    <div class="btn-row"><button class="btn pink" data-act="shareCard">${ICON.share}공유·저장</button></div>
+    <button class="btn block" data-act="kakaoCard" id="kakaoCardBtn" style="margin-bottom:10px">카톡으로 보내기</button>
+    <div class="btn-row"><button class="btn ghost" data-act="shareCard">${ICON.share}다른 곳에 공유·저장</button></div>
     <p class="small muted center">미리보기 그림을 길게 누르면 사진 앱에 바로 저장할 수도 있어요.</p>`, () => { if (S.cardUrl) URL.revokeObjectURL(S.cardUrl); S.cardUrl = null; S.cardBlob = null; });
   drawCurrentCard();
 }
@@ -1124,6 +1129,107 @@ async function drawCurrentCard() {
     if (p) p.innerHTML = `<div class="loading">카드를 그리지 못했어요.</div>`;
   }
 }
+/* ---------- 카톡으로 카드 보내기: 카드 그림 + [이 책 담기] 버튼 ---------- */
+const b64u = {
+  enc: (o) => btoa(unescape(encodeURIComponent(JSON.stringify(o)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+  dec: (s) => JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/'))))),
+};
+function giftLink(book, from) {
+  const remote = (u) => (u && /^https?:/.test(u) ? u : '');
+  const d = {
+    t: book.title, a: (book.authors || []).slice(0, 3), p: book.publisher || '', i: book.isbn || '',
+    c: remote(book.coverUrl) || remote(book.cover), n: +book.pages || 0, g: book.genre || '',
+    r: +book.rating || 0, o: (book.oneLine || '').slice(0, 80), f: (from || '').slice(0, 14),
+  };
+  return appUrl() + '?gift=' + b64u.enc(d);
+}
+let kakaoUpload = { key: '', url: '', w: 0, h: 0 };
+async function kakaoCard() {
+  const btn = $('#kakaoCardBtn');
+  if (!S.cardBlob || !btn) return;
+  if (!kakaoReady) { prepKakao(); toast('카카오톡을 준비하고 있어요. 잠시 뒤 다시 눌러 주세요'); return; }
+  const quote = S.card.quoteId ? S.quotes.find((q) => q.id === S.card.quoteId) : null;
+  const book = getBook(quote ? quote.bookId : S.card.bookId);
+  if (!book) return;
+  const key = S.cardUrl;
+  try {
+    if (kakaoUpload.key !== key) {
+      btn.disabled = true; btn.textContent = '카톡 카드를 준비하고 있어요…';
+      // 카톡용으로 가볍게: JPEG로 바꿔서 올려요
+      const img = await loadOne(S.cardUrl, false);
+      const cv = document.createElement('canvas'); cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+      cv.getContext('2d').drawImage(img, 0, 0);
+      const jpg = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.88));
+      const dt = new DataTransfer(); dt.items.add(new File([jpg], 'chaekbom-card.jpg', { type: 'image/jpeg' }));
+      const res = await Kakao.Share.uploadImage({ file: dt.files });
+      const o = res.infos.original;
+      kakaoUpload = { key, url: o.url, w: o.width, h: o.height };
+    }
+    const from = S.card.from || '';
+    const link = giftLink(book, from);
+    const lk = { mobileWebUrl: link, webUrl: link };
+    const home = { mobileWebUrl: appUrl(), webUrl: appUrl() };
+    const desc = quote ? quote.text.replace(/\s+/g, ' ').slice(0, 70) : (book.oneLine ? `“${book.oneLine}”` : (S.card.note || '책봄에서 보낸 서평이에요'));
+    Kakao.Share.sendDefault({
+      objectType: 'feed',
+      content: {
+        title: `${from ? from + '님이' : '친구가'} 보낸 ${quote ? '문장' : '서평'} · ${book.title}`,
+        description: desc,
+        imageUrl: kakaoUpload.url, imageWidth: kakaoUpload.w, imageHeight: kakaoUpload.h,
+        link: lk,
+      },
+      buttons: [{ title: '이 책 담기', link: lk }, { title: '책봄 둘러보기', link: home }],
+    });
+  } catch (e) {
+    console.warn(e);
+    toast('카톡으로 보내지 못했어요. 다시 해 주세요');
+  } finally {
+    btn.disabled = false; btn.textContent = '카톡으로 보내기';
+  }
+}
+
+/* ---------- 받은 사람: 선물 받은 책 담기 ---------- */
+function readGift() {
+  const p = new URLSearchParams(location.search).get('gift');
+  if (!p) return null;
+  try { const d = b64u.dec(p); return d && d.t ? d : null; } catch { return null; }
+}
+function clearGiftParam() {
+  try { history.replaceState(null, '', location.pathname + location.hash); } catch { /* 무시 */ }
+}
+function openGift(g) {
+  const have = S.books.find((b) => (g.i && b.isbn === g.i) || (b.title === g.t && (b.authors || []).join() === (g.a || []).join()));
+  const who = g.f ? `${esc(g.f)}님이` : '친구가';
+  const bk = { id: 'gift', title: g.t, authors: g.a || [], cover: g.c || '' };
+  openSheet(`${sheetHead(`${who} 보낸 책이에요`)}
+    <div class="gift-hero">${coverHTML(bk)}
+      <div style="min-width:0"><div class="gift-t">${esc(g.t)}</div><div class="muted small">${esc((g.a || []).join(', '))}</div>
+      ${g.r ? `<div style="margin-top:6px">${starsHTML(g.r, false, 16)}</div>` : ''}</div></div>
+    ${g.o ? `<div class="gift-quote">“${esc(g.o)}”${g.f ? `<span>— ${esc(g.f)}</span>` : ''}</div>` : ''}
+    ${have ? `<p class="center muted small">이미 내 책장에 있는 책이에요.</p><a class="btn block" href="#/book/${have.id}" data-act="closeSheet">책 보기</a>`
+      : `<button class="btn block" data-act="acceptGift">읽고 싶은 책에 담기</button>`}
+    <button class="btn ghost block" style="margin-top:10px" data-act="closeSheet">책봄 둘러보기</button>
+    ${!isStandalone() ? `<p class="small muted center" style="margin:14px 0 0">책봄은 설치 없이 쓰는 독서 기록 앱이에요.${isIOS() ? '<br>Safari 아래 <b>공유 → 홈 화면에 추가</b>를 누르면 앱처럼 쓸 수 있어요.' : ''}</p>` : ''}`);
+  S.gift = g;
+}
+async function acceptGift() {
+  const g = S.gift;
+  if (!g) return;
+  const b = {
+    id: uid(), createdAt: Date.now(), status: 'want', startDate: '', endDate: '', currentPage: 0, rating: 0, oneLine: '', review: '',
+    title: g.t, authors: g.a || [], publisher: g.p || '', isbn: g.i || '', pages: +g.n || 0, genre: g.g || '',
+    tags: ['추천받은책'], cover: g.c || '', gift: { from: g.f || '', rating: +g.r || 0, oneLine: g.o || '', at: Date.now() },
+  };
+  await saveBook(b);
+  closeSheet();
+  toast('읽고 싶은 책에 담았어요 🌱');
+  location.hash = '#/book/' + b.id;
+  if (b.cover) cacheCover(b.id, b.cover);
+  else if (b.isbn && canSearch()) {
+    try { const r = await kakaoSearch(b.isbn, 'isbn'); if (r[0]?.cover) { b.cover = r[0].cover; await saveBook(b); cacheCover(b.id, b.cover); render(); } } catch { /* 표지 없이 */ }
+  }
+}
+
 async function shareCard() {
   if (!S.cardBlob) return;
   const book = getBook(S.card.quoteId ? S.quotes.find((q) => q.id === S.card.quoteId)?.bookId : S.card.bookId);
@@ -1914,6 +2020,8 @@ const ACTS = {
     drawCurrentCard();
   },
   shareCard,
+  kakaoCard,
+  acceptGift,
   shelfStatus: (el) => { S.shelf.status = el.dataset.st; render(); },
   shelfFilter: (el) => { S.shelf = { ...S.shelf, status: el.dataset.st, q: '', genre: '', tag: '' }; },
   shelfView: async (el) => { S.settings.shelfView = el.dataset.v; await saveSettings(); render(); },
@@ -2071,6 +2179,11 @@ function applyTheme() {
 /* =========================================================
    시작
    ========================================================= */
+// 카톡 안의 브라우저로 열렸으면 Safari(기본 브라우저)로 다시 열어요: 책장이 거기에 남고 홈 화면에 추가할 수 있어요
+if (/KAKAOTALK/i.test(navigator.userAgent) && !sessionStorage.getItem('cb-ext')) {
+  try { sessionStorage.setItem('cb-ext', '1'); } catch { /* 무시 */ }
+  location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
+}
 (async function init() {
   $$('.tabbar [data-icon]').forEach((s) => { s.innerHTML = ICON[s.dataset.icon]; });
   try {
@@ -2085,6 +2198,8 @@ function applyTheme() {
     return;
   }
   render();
+  const gift = readGift();
+  if (gift) { clearGiftParam(); openGift(gift); }
   try { navigator.storage?.persist?.(); } catch { /* 무시 */ }
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});

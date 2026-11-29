@@ -479,3 +479,12 @@ details.help summary{padding:8px 0}
 @keyframes lgPop{from{transform:scale(0)}to{transform:scale(1)}}
 @keyframes lgSway{0%,100%{transform:rotate(0deg)}25%{transform:rotate(-8deg)}75%{transform:rotate(8deg)}}
 @media (prefers-reduced-motion:reduce){.logo-mark *{animation:none!important}}
+
+/* 선물 받은 책 */
+.gift-hero{display:flex;gap:16px;align-items:center;margin:2px 0 14px}
+.gift-hero .cover{width:96px;flex:none;font-size:12px}
+.gift-t{font-family:var(--display);font-size:22px;line-height:1.3;font-weight:700}
+.gift-quote{font-family:var(--read);font-size:17px;line-height:1.7;background:var(--paper);border-left:3px solid var(--leaf);border-radius:0;padding:10px 14px;margin:0 0 16px}
+.gift-quote span{display:block;font-family:var(--body);font-size:13px;color:var(--ink-soft);margin-top:4px;text-align:right}
+.gift-note{display:flex;flex-direction:column;gap:4px}
+.gift-q{font-family:var(--read);font-size:16px;line-height:1.7}
