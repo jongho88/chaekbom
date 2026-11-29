@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '1.7';
+const APP_VERSION = '1.8';
 // 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
 const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
 const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
@@ -1227,13 +1227,33 @@ function genCoverCanvas(x, b, X, Y, w, h) {
   x.fillText(wrapText(x, (b.authors || []).join(', '), w - 40, 1)[0] || '', X + w / 2, Y + h - 40);
 }
 async function drawCard({ book, quote, theme }) {
-  const W = 1080, H = 1350, T = CARD_THEMES[theme] || CARD_THEMES.blossom;
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const W = 1080, T = CARD_THEMES[theme] || CARD_THEMES.blossom;
+  const c = document.createElement('canvas'); c.width = W; c.height = 1350;
   const x = c.getContext('2d');
   try { await Promise.all([document.fonts.load('60px Jua'), document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('36px "Gowun Dodum"')]); } catch { /* 기본 글꼴 사용 */ }
 
   const P = !!T.plain;
   const F = P ? { title: '700 56px "Gowun Batang"', quote: '"Gowun Batang"', brand: '700 40px "Gowun Batang"' } : { title: '58px Jua', quote: '"Gowun Batang"', brand: '44px Jua' };
+
+  // 서평이 있으면: 표지를 조금 작게, 한 줄 평 아래에 서평 본문까지. 길면 카드를 세로로 늘려요(최대 1080×1920).
+  const review = quote ? '' : (book.review || '').trim();
+  const RV = { font: '400 31px "Gowun Batang"', lh: 50, width: 760 };
+  let lay = null, extra = 0;
+  if (review) {
+    const cw = 220, ch = 319, cy0 = 196;
+    x.font = F.title; const titleN = Math.min(2, wrapText(x, book.title, 780).length);
+    x.font = '700 38px "Gowun Batang"'; const oneN = book.oneLine ? Math.min(3, wrapText(x, `“${book.oneLine}”`, 760).length) : 0;
+    const y0 = cy0 + ch + 86 + titleN * 60 + 56 + (book.rating ? 92 : 20) + (oneN ? oneN * 56 + 14 : 0) + 40;
+    x.font = RV.font;
+    const all = review.split(/\n+/).flatMap((p) => wrapText(x, p, RV.width));
+    extra = Math.max(0, Math.min(570, Math.ceil(y0 + all.length * RV.lh - 1150)));
+    const fit = Math.max(1, Math.floor((1150 + extra - y0) / RV.lh));
+    const lines = all.slice(0, fit);
+    if (all.length > fit) { let l = lines[fit - 1]; while (l && x.measureText(l + '…').width > RV.width) l = l.slice(0, -1); lines[fit - 1] = l + '…'; }
+    lay = { cw, ch, cy0, lines };
+  }
+  const H = 1350 + extra;
+  c.height = H;
   let seed = hash(book.id + theme);
   const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
   x.fillStyle = T.bg; x.fillRect(0, 0, W, H);
@@ -1242,7 +1262,7 @@ async function drawCard({ book, quote, theme }) {
     x.strokeStyle = T.accent; x.lineWidth = 4; x.strokeRect(64, 64, W - 128, H - 128);
     x.lineWidth = 1.5; x.strokeRect(82, 82, W - 164, H - 164);
   } else {
-  [[110, 120, 420, T.wash[0], 0.34], [1000, 300, 360, T.wash[2], 0.30], [150, 1250, 460, T.wash[1], 0.7], [980, 1200, 380, T.wash[0], 0.24]].forEach(([bx, by, r, col, a]) => {
+  [[110, 120, 420, T.wash[0], 0.34], [1000, 300, 360, T.wash[2], 0.30], [150, 1250 + extra, 460, T.wash[1], 0.7], [980, 1200 + extra, 380, T.wash[0], 0.24]].forEach(([bx, by, r, col, a]) => {
     for (let k = 0; k < 4; k++) {
       const cx = bx + k * 18, cy = by - k * 12, rr = r * (1 - k * 0.13);
       const g = x.createRadialGradient(cx, cy, 0, cx, cy, rr);
@@ -1256,13 +1276,13 @@ async function drawCard({ book, quote, theme }) {
   canvasLeaf(x, 120, 230, 2.4, -0.5); canvasLeaf(x, 175, 120, 2, 0.7);
   canvasFlower(x, 130, 140, 42, T.petals[0], '#FFD455', 0.3);
   canvasFlower(x, 235, 85, 24, T.petals[1], '#F2A779', 1);
-  canvasLeaf(x, 930, 1215, 2.4, 2.6); canvasLeaf(x, 1000, 1150, 2, -2.2);
-  canvasFlower(x, 960, 1225, 44, T.petals[2], '#FFD455', 0.8);
-  canvasFlower(x, 850, 1275, 22, T.petals[1], '#F2A779', 0.1);
+  canvasLeaf(x, 930, 1215 + extra, 2.4, 2.6); canvasLeaf(x, 1000, 1150 + extra, 2, -2.2);
+  canvasFlower(x, 960, 1225 + extra, 44, T.petals[2], '#FFD455', 0.8);
+  canvasFlower(x, 850, 1275 + extra, 22, T.petals[1], '#F2A779', 0.1);
 
   // 종이 패널
   x.save(); x.shadowColor = 'rgba(120,95,60,.16)'; x.shadowBlur = 40; x.shadowOffsetY = 12;
-  rrect(x, 90, 170, 900, 1010, 48); x.fillStyle = 'rgba(255,255,255,.82)'; x.fill(); x.restore();
+  rrect(x, 90, 170, 900, 1010 + extra, 48); x.fillStyle = 'rgba(255,255,255,.82)'; x.fill(); x.restore();
   }
 
   x.textAlign = 'center'; x.textBaseline = 'alphabetic';
@@ -1284,7 +1304,7 @@ async function drawCard({ book, quote, theme }) {
     x.fillText(wrapText(x, sub, 760, 1)[0] || '', W / 2, 1125);
   } else {
     // 서평 카드
-    const cw = 300, ch = 435, cx0 = W / 2 - cw / 2, cy0 = 230;
+    const cw = lay ? lay.cw : 300, ch = lay ? lay.ch : 435, cx0 = W / 2 - cw / 2, cy0 = lay ? lay.cy0 : 230;
     const img = await loadImg(book.cover);
     x.save(); x.shadowColor = 'rgba(74,63,53,.28)'; x.shadowBlur = 30; x.shadowOffsetY = 14;
     rrect(x, cx0, cy0, cw, ch, 14); x.fillStyle = '#fff'; x.fill(); x.restore();
@@ -1295,11 +1315,11 @@ async function drawCard({ book, quote, theme }) {
       x.drawImage(img, cx0 + (cw - iw) / 2, cy0 + (ch - ih) / 2, iw, ih);
     } else genCoverCanvas(x, book, cx0, cy0, cw, ch);
     x.restore();
-    let y = 755;
+    let y = lay ? cy0 + ch + 86 : 755;
     x.fillStyle = P ? '#1E2320' : '#4A3F35'; x.font = F.title;
-    wrapText(x, book.title, 780, 2).forEach((l) => { x.fillText(l, W / 2, y); y += 64; });
+    wrapText(x, book.title, 780, 2).forEach((l) => { x.fillText(l, W / 2, y); y += lay ? 60 : 64; });
     x.font = '32px "Gowun Dodum"'; x.fillStyle = '#8A7B6C';
-    x.fillText(wrapText(x, (book.authors || []).join(', '), 780, 1)[0] || '', W / 2, y); y += 62;
+    x.fillText(wrapText(x, (book.authors || []).join(', '), 780, 1)[0] || '', W / 2, y); y += lay ? 56 : 62;
     if (book.rating) {
       const sy = y + 6;
       for (let i = 0; i < 5; i++) {
@@ -1309,9 +1329,22 @@ async function drawCard({ book, quote, theme }) {
         if (v >= 1) canvasStar(x, sx, sy, 26, on);
         else if (v >= 0.5) { x.save(); x.beginPath(); x.rect(sx - 30, sy - 30, 30, 60); x.clip(); canvasStar(x, sx, sy, 26, on); x.restore(); }
       }
-      y += 100;
-    } else y += 30;
-    const words = book.oneLine || (book.review || '').replace(/\s+/g, ' ').slice(0, 110);
+      y += lay ? 92 : 100;
+    } else y += lay ? 20 : 30;
+    if (lay) {
+      if (book.oneLine) {
+        x.font = '700 38px "Gowun Batang"'; x.fillStyle = P ? '#1E2320' : '#4A3F35';
+        wrapText(x, `“${book.oneLine}”`, 760, 3).forEach((l) => { x.fillText(l, W / 2, y); y += 56; });
+        y += 14;
+      }
+      x.strokeStyle = P ? T.gold : hexA(T.accent, 0.5); x.lineWidth = 2;
+      x.beginPath(); x.moveTo(W / 2 - 40, y - 22); x.lineTo(W / 2 + 40, y - 22); x.stroke();
+      y += 40;
+      x.font = RV.font; x.fillStyle = P ? '#3A403C' : '#5A4E42'; x.textAlign = 'left';
+      lay.lines.forEach((l) => { x.fillText(l, W / 2 - RV.width / 2, y); y += RV.lh; });
+      x.textAlign = 'center';
+    }
+    const words = lay ? '' : book.oneLine || (book.review || '').replace(/\s+/g, ' ').slice(0, 110);
     if (words) {
       x.font = '400 42px "Gowun Batang"'; x.fillStyle = '#4A3F35';
       const ls = wrapText(x, `“${words}${book.oneLine ? '' : (book.review || '').length > 110 ? '…' : ''}”`, 760, Math.max(1, Math.floor((1150 - y) / 62)));
@@ -1319,8 +1352,8 @@ async function drawCard({ book, quote, theme }) {
     }
   }
   // 하단 로고
-  if (P) { x.font = F.brand; x.fillStyle = T.accent; x.fillText('책봄', W / 2, 1222); }
-  else { canvasLeaf(x, W / 2 - 86, 1262, 1.3, -0.9); x.font = F.brand; x.fillStyle = T.accent; x.fillText('책봄', W / 2, 1270); }
+  if (P) { x.font = F.brand; x.fillStyle = T.accent; x.fillText('책봄', W / 2, H - 128); }
+  else { canvasLeaf(x, W / 2 - 86, H - 88, 1.3, -0.9); x.font = F.brand; x.fillStyle = T.accent; x.fillText('책봄', W / 2, H - 80); }
   return c;
 }
 
