@@ -1,5 +1,5 @@
 /* 책봄 서비스 워커 — 오프라인에서도 열리도록 앱 파일을 보관합니다 */
-const VERSION = 'chaekbom-2.4';
+const VERSION = 'chaekbom-2.5';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/qr.svg'];
 const RUNTIME_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com', 'unpkg.com', 'cdn.jsdelivr.net'];

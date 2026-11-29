@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '2.4';
+const APP_VERSION = '2.5';
 // 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
 const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
 const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
@@ -1166,6 +1166,10 @@ async function kakaoCard() {
       kakaoUpload = { key, url: o.url, w: o.width, h: o.height };
     }
     const from = S.card.from || '';
+    if (!/^https?:/.test(book.coverUrl || '') && !/^https?:/.test(book.cover || '')) {
+      const u = await findCoverUrl(book);
+      if (u) { book.coverUrl = u; saveBook(book); }
+    }
     const link = giftLink(book, from);
     const lk = { mobileWebUrl: link, webUrl: link };
     const home = { mobileWebUrl: appUrl(), webUrl: appUrl() };
@@ -1186,6 +1190,21 @@ async function kakaoCard() {
   } finally {
     btn.disabled = false; btn.textContent = '카톡으로 보내기';
   }
+}
+
+// 책 표지 주소 찾기: ISBN → 제목(+저자) 순서로 카카오 검색
+async function findCoverUrl({ isbn, title, authors }) {
+  if (!canSearch()) return '';
+  try {
+    if (isbn) { const r = await kakaoSearch(isbn, 'isbn'); if (r[0]?.cover) return r[0].cover; }
+    if (title) {
+      const r = await kakaoSearch(title, 'title');
+      const a0 = (authors || [])[0] || '';
+      const hit = r.find((x) => x.cover && x.title === title && (!a0 || x.authors.includes(a0))) || r.find((x) => x.cover && x.title === title) || r.find((x) => x.cover);
+      if (hit) return hit.cover;
+    }
+  } catch { /* 못 찾으면 표지 없이 */ }
+  return '';
 }
 
 /* ---------- 받은 사람: 선물 받은 책 담기 ---------- */
@@ -1211,6 +1230,14 @@ function openGift(g) {
     <button class="btn ghost block" style="margin-top:10px" data-act="closeSheet">책봄 둘러보기</button>
     ${!isStandalone() ? `<p class="small muted center" style="margin:14px 0 0">책봄은 설치 없이 쓰는 독서 기록 앱이에요.${isIOS() ? '<br>Safari 아래 <b>공유 → 홈 화면에 추가</b>를 누르면 앱처럼 쓸 수 있어요.' : ''}</p>` : ''}`);
   S.gift = g;
+  if (!g.c) {
+    findCoverUrl({ isbn: g.i, title: g.t, authors: g.a }).then((u) => {
+      if (!u || S.gift !== g) return;
+      g.c = u;
+      const box = $('.gift-hero');
+      if (box) box.querySelector('.cover').outerHTML = coverHTML({ ...bk, cover: u });
+    });
+  }
 }
 async function acceptGift() {
   const g = S.gift;
@@ -1224,10 +1251,11 @@ async function acceptGift() {
   closeSheet();
   toast('읽고 싶은 책에 담았어요 🌱');
   location.hash = '#/book/' + b.id;
-  if (b.cover) cacheCover(b.id, b.cover);
-  else if (b.isbn && canSearch()) {
-    try { const r = await kakaoSearch(b.isbn, 'isbn'); if (r[0]?.cover) { b.cover = r[0].cover; await saveBook(b); cacheCover(b.id, b.cover); render(); } } catch { /* 표지 없이 */ }
+  if (!b.cover) {
+    const u = await findCoverUrl(b);
+    if (u) { b.cover = u; await saveBook(b); if (route().id === b.id) render(); }
   }
+  if (b.cover) cacheCover(b.id, b.cover);
 }
 
 async function shareCard() {
