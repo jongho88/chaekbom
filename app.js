@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 const viaProxy = (u) => SEARCH_PROXY.replace(/\/$/, '') + '/img?url=' + encodeURIComponent(u);
 const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
@@ -799,36 +799,74 @@ function stopScan() {
   try { scanner && scanner.reset(); } catch { /* 무시 */ }
   scanner = null;
 }
+function zxHints() {
+  const hints = new Map();
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13]);
+  hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  return hints;
+}
+const camErr = (e) => ({
+  NotAllowedError: '카메라 사용이 허용되지 않았어요.<br><span class="small">아이폰 설정 → 앱(Safari) → 카메라 → 허용, 또는 아래 <b>사진으로 찍기</b>를 써 보세요.</span>',
+  NotFoundError: '카메라를 찾지 못했어요. 아래 <b>사진으로 찍기</b>를 써 보세요.',
+  NotReadableError: '다른 앱이 카메라를 쓰고 있어요. 그 앱을 닫고 다시 해 주세요.',
+  script: '스캐너를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.',
+}[e.name === 'Error' ? e.message : e.name] || `카메라를 열지 못했어요 (${esc(e.name || e.message)}). 아래 <b>사진으로 찍기</b>를 써 보세요.`);
+let scanHintTimer;
 async function openScan() {
   openSheet(`${sheetHead('바코드 찍기')}
     <div class="scan-box"><video id="scanVideo" playsinline muted autoplay></video><div class="frame"></div><div class="laser"></div></div>
     <p class="scan-msg" id="scanMsg">카메라를 준비하고 있어요…</p>
-    <div class="btn-row"><button class="btn ghost" data-act="openAdd">제목으로 찾기</button><button class="btn ghost" data-act="manualIsbn">번호 직접 입력</button></div>`, stopScan);
-  const msg = (t) => { const m = $('#scanMsg'); if (m) m.innerHTML = t; };
+    <button class="btn block" data-act="scanPhoto" style="margin-bottom:10px">${ICON.camera}사진으로 찍기</button>
+    <div class="btn-row"><button class="btn ghost" data-act="openAdd">제목으로 찾기</button><button class="btn ghost" data-act="manualIsbn">번호 직접 입력</button></div>`, () => { clearTimeout(scanHintTimer); stopScan(); });
+  const msg = (h) => { const m = $('#scanMsg'); if (m) m.innerHTML = h; };
   try {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error('NOCAM');
-    await loadScript(ZXING_URL);
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('NOCAM'), { name: 'NotFoundError' });
+    try { await loadScript(ZXING_URL); } catch { throw new Error('script'); }
     if (!$('#scanVideo')) return;
-    const hints = new Map();
-    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13]);
-    hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
-    scanner = new ZXing.BrowserMultiFormatReader(hints, 250);
+    scanner = new ZXing.BrowserMultiFormatReader(zxHints(), 200);
     let done = false;
     await scanner.decodeFromConstraints(
-      { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+      { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] } },
       $('#scanVideo'),
       (result) => {
         if (!result || done) return;
         const code = result.getText();
-        if (/^97[89]\d{10}$/.test(code)) { done = true; navigator.vibrate?.(60); stopScan(); onIsbn(code); }
-        else msg('책 바코드(978·979로 시작)가 아니에요. 다시 비춰 주세요.');
+        if (/^97[89]\d{10}$/.test(code)) { done = true; clearTimeout(scanHintTimer); navigator.vibrate?.(60); stopScan(); onIsbn(code); }
+        else msg('책 바코드(978·979로 시작)가 아니에요. 책 뒷면의 바코드를 비춰 주세요.');
       });
-    msg('책 뒷면의 <b>바코드</b>를 네모 안에 맞춰 주세요');
+    msg('책 뒷면 <b>바코드</b>를 네모 안에 맞추고, 책을 <b>한 뼘쯤</b> 떨어뜨려 주세요');
+    clearTimeout(scanHintTimer);
+    scanHintTimer = setTimeout(() => { if (!done) msg('잘 안 읽히나요? 초점이 안 맞을 수 있어요.<br>책을 조금 더 멀리 두거나, <b>사진으로 찍기</b>를 눌러 보세요.'); }, 9000);
   } catch (e) {
     console.warn(e);
-    msg(e.message === 'script' ? '스캐너를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'
-      : '카메라를 쓸 수 없어요. 카메라 권한을 허용했는지 확인해 주세요.<br><span class="small">(설정 → Safari → 카메라 → 허용)</span>');
+    msg(camErr(e));
   }
+}
+// 사진 한 장에서 바코드 읽기 (초점이 잡힌 사진이라 더 잘 읽혀요)
+async function decodeBarcodePhoto(file) {
+  try { await loadScript(ZXING_URL); } catch { throw new Error('script'); }
+  const reader = new ZXing.BrowserMultiFormatReader(zxHints());
+  const url = URL.createObjectURL(file);
+  const img = await loadOne(url, false);
+  URL.revokeObjectURL(url);
+  if (!img) throw new Error('img');
+  for (const rot of [0, 90]) {
+    for (const w of [1400, 2200, 900]) {
+      const s = Math.min(1, w / Math.max(img.naturalWidth, img.naturalHeight));
+      const iw = Math.round(img.naturalWidth * s), ih = Math.round(img.naturalHeight * s);
+      const c = document.createElement('canvas');
+      c.width = rot ? ih : iw; c.height = rot ? iw : ih;
+      const x = c.getContext('2d');
+      if (rot) { x.translate(ih, 0); x.rotate(Math.PI / 2); }
+      x.drawImage(img, 0, 0, iw, ih);
+      try {
+        const r = await reader.decodeFromImageUrl(c.toDataURL('image/jpeg', 0.92));
+        const code = r.getText();
+        if (/^97[89]\d{10}$/.test(code)) return code;
+      } catch { /* 다음 크기로 다시 */ }
+    }
+  }
+  return null;
 }
 function manualIsbn() {
   openSheet(`${sheetHead('ISBN 번호 입력')}
@@ -1315,6 +1353,7 @@ const ACTS = {
     openBookForm(r);
   },
   pickCover: () => $('#fileCover').click(),
+  scanPhoto: () => { stopScan(); clearTimeout(scanHintTimer); $('#fileBarcode').click(); },
   clearCover: () => { S.form.cover = ''; $('#formCover').innerHTML = coverHTML({ title: $('#bf-title').value }); },
   formStatus: (el) => { S.form.status = el.dataset.st; $$('#formStatus button').forEach((b) => b.classList.toggle('on', b === el)); },
   editBook: (el) => openBookForm({}, el.dataset.id),
@@ -1484,6 +1523,16 @@ document.addEventListener('change', async (e) => {
     t.value = '';
   }
   if (t.id === 'fileBackup' && t.files[0]) { await importBackup(t.files[0]); t.value = ''; }
+  if (t.id === 'fileBarcode' && t.files[0]) {
+    const file = t.files[0]; t.value = '';
+    const m = $('#scanMsg'); if (m) m.innerHTML = '사진에서 바코드를 찾고 있어요…';
+    try {
+      const code = await decodeBarcodePhoto(file);
+      if (code) { navigator.vibrate?.(60); onIsbn(code); }
+      else if (m) m.innerHTML = '사진에서 바코드를 찾지 못했어요.<br><span class="small">바코드가 화면 가운데에 크고 또렷하게 나오도록 다시 찍어 주세요.</span>';
+      else toast('사진에서 바코드를 찾지 못했어요. 다시 찍어 주세요');
+    } catch (e) { m ? (m.innerHTML = camErr(e)) : toast('바코드를 읽지 못했어요'); }
+  }
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sheetWrap').hidden) closeSheet(); });
 window.addEventListener('hashchange', () => { if (!$('#sheetWrap').hidden) closeSheet(); render(); });
