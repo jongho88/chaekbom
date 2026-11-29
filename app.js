@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.4';
 const viaProxy = (u) => SEARCH_PROXY.replace(/\/$/, '') + '/img?url=' + encodeURIComponent(u);
 const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
@@ -795,8 +795,12 @@ function loadScript(src) {
     document.head.appendChild(s);
   });
 }
+let scanStream = null, scanTimer = null;
 function stopScan() {
-  try { scanner && scanner.reset(); } catch { /* 무시 */ }
+  clearTimeout(scanTimer); scanTimer = null;
+  try { scanStream && scanStream.getTracks().forEach((tr) => tr.stop()); } catch { /* 무시 */ }
+  scanStream = null;
+  try { scanner && scanner.reset && scanner.reset(); } catch { /* 무시 */ }
   scanner = null;
 }
 function zxHints() {
@@ -812,6 +816,32 @@ const camErr = (e) => ({
   script: '스캐너를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.',
 }[e.name === 'Error' ? e.message : e.name] || `카메라를 열지 못했어요 (${esc(e.name || e.message)}). 아래 <b>사진으로 찍기</b>를 써 보세요.`);
 let scanHintTimer;
+// 캔버스 한 장에서 책 바코드 읽기: 1차원 바코드에 강한 방식 → 일반 방식 순서로 시도
+let zxReader = null;
+function decodeCanvas(c) {
+  if (!zxReader) { zxReader = new ZXing.MultiFormatReader(); zxReader.setHints(zxHints()); }
+  const src = new ZXing.HTMLCanvasElementLuminanceSource(c);
+  for (const B of [ZXing.GlobalHistogramBinarizer, ZXing.HybridBinarizer]) {
+    try {
+      const code = zxReader.decode(new ZXing.BinaryBitmap(new B(src))).getText();
+      if (/^97[89]\d{10}$/.test(code)) return code;
+    } catch { /* 못 찾음 */ } finally { try { zxReader.reset(); } catch { /* 무시 */ } }
+  }
+  return null;
+}
+// 아이폰에 기본 바코드 판독기가 있으면 먼저 사용
+let nativeDetector;
+async function decodeNative(source) {
+  try {
+    if (nativeDetector === undefined) {
+      nativeDetector = ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('ean_13')) ? new BarcodeDetector({ formats: ['ean_13'] }) : null;
+    }
+    if (!nativeDetector) return null;
+    const found = await nativeDetector.detect(source);
+    const hit = found.map((b) => b.rawValue).find((v) => /^97[89]\d{10}$/.test(v));
+    return hit || null;
+  } catch { return null; }
+}
 async function openScan() {
   openSheet(`${sheetHead('바코드 찍기')}
     <div class="scan-box"><video id="scanVideo" playsinline muted autoplay></video><div class="frame"></div><div class="laser"></div></div>
@@ -822,48 +852,73 @@ async function openScan() {
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('NOCAM'), { name: 'NotFoundError' });
     try { await loadScript(ZXING_URL); } catch { throw new Error('script'); }
-    if (!$('#scanVideo')) return;
-    scanner = new ZXing.BrowserMultiFormatReader(zxHints(), 200);
-    let done = false;
-    await scanner.decodeFromConstraints(
-      { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, advanced: [{ focusMode: 'continuous' }] } },
-      $('#scanVideo'),
-      (result) => {
-        if (!result || done) return;
-        const code = result.getText();
-        if (/^97[89]\d{10}$/.test(code)) { done = true; clearTimeout(scanHintTimer); navigator.vibrate?.(60); stopScan(); onIsbn(code); }
-        else msg('책 바코드(978·979로 시작)가 아니에요. 책 뒷면의 바코드를 비춰 주세요.');
-      });
+    const video = $('#scanVideo');
+    if (!video) return;
+    scanStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    if (!$('#scanVideo')) { stopScan(); return; }
+    video.srcObject = scanStream;
+    await video.play().catch(() => {});
+    try {
+      const track = scanStream.getVideoTracks()[0];
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if ((caps.focusMode || []).includes('continuous')) await track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] });
+    } catch { /* 초점 설정을 지원하지 않으면 그대로 */ }
     msg('책 뒷면 <b>바코드</b>를 네모 안에 맞추고, 책을 <b>한 뼘쯤</b> 떨어뜨려 주세요');
     clearTimeout(scanHintTimer);
-    scanHintTimer = setTimeout(() => { if (!done) msg('잘 안 읽히나요? 초점이 안 맞을 수 있어요.<br>책을 조금 더 멀리 두거나, <b>사진으로 찍기</b>를 눌러 보세요.'); }, 9000);
+    scanHintTimer = setTimeout(() => msg('잘 안 읽히나요? 바코드가 네모 안에 가로로 들어오게 해 주세요.<br>그래도 안 되면 <b>사진으로 찍기</b>를 눌러 보세요.'), 10000);
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let n = 0;
+    const tick = async () => {
+      if (!scanStream || !video.isConnected) return;
+      const vw = video.videoWidth, vh = video.videoHeight;
+      if (vw && vh) {
+        // 화면 가운데 가로 띠(네모 칸 부분)만 잘라서 판독
+        const cw = vw * 0.9, ch = Math.min(vh * 0.5, cw * 0.45);
+        const sx = (vw - cw) / 2, sy = (vh - ch) / 2;
+        const scale = Math.min(1, 1100 / cw);
+        canvas.width = Math.round(cw * scale); canvas.height = Math.round(ch * scale);
+        ctx.drawImage(video, sx, sy, cw, ch, 0, 0, canvas.width, canvas.height);
+        const code = (n++ % 4 === 0 && await decodeNative(canvas)) || decodeCanvas(canvas);
+        if (code && scanStream) { clearTimeout(scanHintTimer); navigator.vibrate?.(60); stopScan(); onIsbn(code); return; }
+      }
+      scanTimer = setTimeout(tick, 120);
+    };
+    tick();
   } catch (e) {
     console.warn(e);
+    stopScan();
     msg(camErr(e));
   }
 }
-// 사진 한 장에서 바코드 읽기 (초점이 잡힌 사진이라 더 잘 읽혀요)
+// 사진 한 장에서 바코드 읽기 (가운데 띠 → 전체, 가로 → 세로 순서로 시도)
 async function decodeBarcodePhoto(file) {
   try { await loadScript(ZXING_URL); } catch { throw new Error('script'); }
-  const reader = new ZXing.BrowserMultiFormatReader(zxHints());
   const url = URL.createObjectURL(file);
   const img = await loadOne(url, false);
   URL.revokeObjectURL(url);
   if (!img) throw new Error('img');
+  const native = await decodeNative(img);
+  if (native) return native;
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const c = document.createElement('canvas');
+  const x = c.getContext('2d', { willReadFrequently: true });
   for (const rot of [0, 90]) {
-    for (const w of [1400, 2200, 900]) {
-      const s = Math.min(1, w / Math.max(img.naturalWidth, img.naturalHeight));
-      const iw = Math.round(img.naturalWidth * s), ih = Math.round(img.naturalHeight * s);
-      const c = document.createElement('canvas');
-      c.width = rot ? ih : iw; c.height = rot ? iw : ih;
-      const x = c.getContext('2d');
-      if (rot) { x.translate(ih, 0); x.rotate(Math.PI / 2); }
-      x.drawImage(img, 0, 0, iw, ih);
-      try {
-        const r = await reader.decodeFromImageUrl(c.toDataURL('image/jpeg', 0.92));
-        const code = r.getText();
-        if (/^97[89]\d{10}$/.test(code)) return code;
-      } catch { /* 다음 크기로 다시 */ }
+    for (const band of [0.5, 1]) {
+      for (const w of [1100, 1600, 800]) {
+        // 회전한 그림 기준으로 가운데 band 높이만큼 잘라서 판독
+        const rw = rot ? H : W, rh = rot ? W : H;
+        const ch = rh * band, s = Math.min(1, w / rw);
+        c.width = Math.round(rw * s); c.height = Math.round(ch * s);
+        x.save();
+        x.scale(s, s);
+        x.translate(0, -(rh - ch) / 2);
+        if (rot) { x.translate(H, 0); x.rotate(Math.PI / 2); }
+        x.drawImage(img, 0, 0);
+        x.restore();
+        const code = decodeCanvas(c);
+        if (code) return code;
+      }
     }
   }
   return null;
