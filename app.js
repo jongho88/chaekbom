@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '2.1';
+const APP_VERSION = '2.2';
 // 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
 const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
 const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
@@ -1081,7 +1081,10 @@ async function submitQuote(qid) {
    ========================================================= */
 const CARD_THEMES = {
   letter: { name: '편지', dot: '#B08A4A', letter: true },
-  postcard: { name: '엽서', dot: '#7A2E2E', letter: true },
+  postcard: { name: '항공엽서', dot: '#2C3A55', letter: true, post: 'air' },
+  'post-kr': { name: '우체국 엽서', dot: '#B23A2E', letter: true, post: 'kr' },
+  'post-kraft': { name: '크라프트 엽서', dot: '#C9A57A', letter: true, post: 'kraft' },
+  'post-picture': { name: '그림엽서', dot: '#1F4D3A', letter: true, post: 'picture' },
   store: { name: '서점', dot: '#1F4D3A', bg: '#FFFFFF', plain: true, accent: '#1F4D3A', gold: '#B08A4A' },
   blossom: { name: '벚꽃', dot: '#F4A3B6', bg: '#FFF5F3', wash: ['#F4A3B6', '#FDE3EA', '#FFD455'], accent: '#D9708C', petals: ['#F7B8C7', '#FFFFFF', '#F4A3B6'] },
   sprout: { name: '새싹', dot: '#9ED27F', bg: '#F7FBEF', wash: ['#9ED27F', '#E3F2D3', '#BFE2E8'], accent: '#5E9A45', petals: ['#FFFFFF', '#FFD455', '#FDE3EA'] },
@@ -1112,7 +1115,7 @@ async function drawCurrentCard() {
   if (!book) return;
   try {
     const lt = { book, quote, to: S.card.to, note: S.card.note, from: S.card.from };
-    const canvas = theme === 'letter' ? await drawLetter(lt) : theme === 'postcard' ? await drawPostcard(lt) : await drawCard({ book, quote, theme });
+    const canvas = theme === 'letter' ? await drawLetter(lt) : CARD_THEMES[theme]?.post ? await drawPostcard(lt, CARD_THEMES[theme].post) : await drawCard({ book, quote, theme });
     const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
     if (S.cardUrl) URL.revokeObjectURL(S.cardUrl);
     S.cardBlob = blob; S.cardUrl = URL.createObjectURL(blob);
@@ -1416,90 +1419,201 @@ function canvasPostmark(x, cx, cy, dateTxt) {
   }
   x.restore();
 }
-async function drawPostcard({ book, quote, to, note, from }) {
+// 엽서 스타일: air 항공엽서 · kr 우체국 엽서 · kraft 크라프트 엽서 · picture 그림엽서
+const POST_STYLES = {
+  air: { bg: '#F6F1E6', ink: '#2A2E2B', soft: '#6B6F68', gold: '#B08A4A', rule: '#E3D9C6', mark: 'rgba(122,46,46,.66)', grain: 'rgba(120,100,70,' },
+  kr: { bg: '#F4EEDF', ink: '#2A2E2B', soft: '#6B6F68', gold: '#B23A2E', rule: 'rgba(178,58,46,.45)', mark: 'rgba(178,58,46,.7)', grain: 'rgba(120,100,70,' },
+  kraft: { bg: '#C9A57A', ink: '#33230F', soft: '#5A4228', gold: '#7E2F22', rule: 'rgba(51,35,15,.28)', mark: 'rgba(60,35,20,.62)', grain: 'rgba(60,40,20,' },
+  picture: { bg: '#FBF8F1', ink: '#2A2E2B', soft: '#6B6F68', gold: '#B08A4A', rule: '#E3D9C6', mark: 'rgba(31,77,58,.62)', grain: 'rgba(120,100,70,' },
+};
+function canvasTape(x, cx, cy, w, h, rot, color) {
+  x.save(); x.translate(cx, cy); x.rotate(rot);
+  x.fillStyle = color; x.globalAlpha = 0.78;
+  x.beginPath(); x.moveTo(-w / 2, -h / 2);
+  for (let i = 0; i <= 6; i++) x.lineTo(-w / 2 + (w * i) / 6, -h / 2 + (i % 2 ? 3 : 0));
+  for (let i = 6; i >= 0; i--) x.lineTo(-w / 2 + (w * i) / 6, h / 2 - (i % 2 ? 3 : 0));
+  x.closePath(); x.fill();
+  x.globalAlpha = 0.25; x.strokeStyle = '#fff'; x.lineWidth = 2;
+  for (let i = -w / 2 + 10; i < w / 2; i += 14) { x.beginPath(); x.moveTo(i, -h / 2 + 4); x.lineTo(i + 6, h / 2 - 4); x.stroke(); }
+  x.restore();
+}
+function rubberText(x, text, px, py, font, color, rot, rnd) {
+  x.save(); x.translate(px, py); x.rotate(rot);
+  x.font = font; x.fillStyle = color; x.textAlign = 'center';
+  const w = x.measureText(text).width;
+  x.lineWidth = 4; x.strokeStyle = color;
+  x.strokeRect(-w / 2 - 22, -46, w + 44, 64);
+  x.fillText(text, 0, 0);
+  // 잉크가 덜 묻은 자국
+  x.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 70; i++) { x.fillStyle = `rgba(0,0,0,${(0.25 + rnd() * 0.4).toFixed(2)})`; x.fillRect(-w / 2 - 26 + rnd() * (w + 52), -50 + rnd() * 72, 1.5 + rnd() * 3, 1.5 + rnd() * 2); }
+  x.restore();
+}
+async function drawPostcard({ book, quote, to, note, from }, style = 'air') {
   const W = 1500, H = 1000;
+  const ST = POST_STYLES[style] || POST_STYLES.air;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d');
   try { await Promise.all([document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('30px "Gowun Dodum"'), document.fonts.load(HAND(60))]); } catch { /* 기본 글꼴 */ }
-  const INK = '#2A2E2B', SOFT = '#6B6F68', GOLD = '#B08A4A', RULE = '#E3D9C6', RED = '#7A2E2E', PEN = '#26355A';
+  const INK = ST.ink, SOFT = ST.soft, GOLD = ST.gold, RULE = ST.rule, RED = '#7A2E2E', PEN = style === 'kraft' ? '#1E2A44' : '#26355A';
   const d = new Date(), dateTxt = `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
-  // 종이
-  x.fillStyle = '#F6F1E6'; x.fillRect(0, 0, W, H);
-  let seed = hash(book.id + 'post');
+  let seed = hash(book.id + 'post' + style);
   const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
-  for (let i = 0; i < 4200; i++) { x.fillStyle = `rgba(120,100,70,${(rnd() * 0.04).toFixed(3)})`; x.fillRect(rnd() * W, rnd() * H, 2, 2); }
-  // 항공우편 테두리
-  const band = 14;
-  for (let i = -56, k = 0; i < W + 56; i += 56, k++) {
-    x.fillStyle = k % 2 ? '#2C3A55' : RED;
-    [[0, 0, W, band], [0, H - band, W, band]].forEach(([bx, by, bw, bh]) => { x.save(); x.beginPath(); x.rect(bx, by, bw, bh); x.clip(); x.beginPath(); x.moveTo(i, by + bh); x.lineTo(i + 28, by + bh); x.lineTo(i + 28 + bh, by); x.lineTo(i + bh, by); x.fill(); x.restore(); });
+  // 종이
+  x.fillStyle = ST.bg; x.fillRect(0, 0, W, H);
+  for (let i = 0; i < 4200; i++) { x.fillStyle = `${ST.grain}${(rnd() * (style === 'kraft' ? 0.12 : 0.04)).toFixed(3)})`; x.fillRect(rnd() * W, rnd() * H, 2, 2); }
+  if (style === 'kraft') { // 종이 섬유
+    x.lineWidth = 1.2;
+    for (let i = 0; i < 520; i++) { const px = rnd() * W, py = rnd() * H, a = rnd() * Math.PI, l = 6 + rnd() * 18; x.strokeStyle = `rgba(${rnd() > 0.5 ? '255,240,210' : '70,45,20'},${(0.08 + rnd() * 0.12).toFixed(2)})`; x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l); x.stroke(); }
+  }
+  // 테두리
+  if (style === 'air') {
+    const band = 14;
+    for (let i = -56, k = 0; i < W + 56; i += 56, k++) {
+      x.fillStyle = k % 2 ? '#2C3A55' : RED;
+      [[0, 0, W, band], [0, H - band, W, band]].forEach(([bx, by, bw, bh]) => { x.save(); x.beginPath(); x.rect(bx, by, bw, bh); x.clip(); x.beginPath(); x.moveTo(i, by + bh); x.lineTo(i + 28, by + bh); x.lineTo(i + 28 + bh, by); x.lineTo(i + bh, by); x.fill(); x.restore(); });
+    }
+  } else if (style === 'kr') {
+    x.strokeStyle = GOLD; x.lineWidth = 3; x.strokeRect(36, 36, W - 72, H - 72);
+  } else if (style === 'picture') {
+    x.strokeStyle = 'rgba(176,138,74,.5)'; x.lineWidth = 2; x.strokeRect(30, 30, W - 60, H - 60);
   }
   x.textBaseline = 'alphabetic';
-  // 머리글
-  x.fillStyle = GOLD; x.font = '700 26px "Gowun Batang"'; x.textAlign = 'left';
-  x.fillText('P O S T  C A R D', 70, 86);
-  x.font = '24px "Gowun Dodum"'; x.fillStyle = SOFT; x.fillText(quote ? '마음에 남은 문장을 보내요' : '읽은 책을 건네요', 70, 122);
-  // 가운데 세로선
-  x.strokeStyle = RULE; x.lineWidth = 2; x.beginPath(); x.moveTo(800, 160); x.lineTo(800, H - 90); x.stroke();
-
-  // ---- 왼쪽: 책 ----
   const LX = 70, LW = 680;
-  if (quote) {
-    x.fillStyle = GOLD; x.font = '700 150px Georgia, serif'; x.fillText('“', LX - 6, 300);
+
+  // 머리글
+  if (style === 'air') {
+    x.fillStyle = GOLD; x.font = '700 26px "Gowun Batang"'; x.textAlign = 'left';
+    x.fillText('P O S T  C A R D', LX, 86);
+    x.font = '24px "Gowun Dodum"'; x.fillStyle = SOFT; x.fillText(quote ? '마음에 남은 문장을 보내요' : '읽은 책을 건네요', LX, 122);
+  } else if (style === 'kr') {
+    x.fillStyle = GOLD; x.font = '700 40px "Gowun Batang"'; x.textAlign = 'left';
+    x.fillText('우  편  엽  서', LX, 104);
+    x.font = '700 18px "Gowun Batang"'; x.fillText('POST CARD', LX + 4, 134);
+  } else if (style === 'kraft') {
+    rubberText(x, quote ? '마음에 남은 문장' : 'BOOK POST', LX + 150, 112, '700 36px "Gowun Batang"', 'rgba(126,47,34,.85)', -0.06, rnd);
+  }
+  // 가운데 세로선
+  x.strokeStyle = RULE; x.lineWidth = style === 'kr' ? 3 : 2;
+  if (style === 'kraft') x.setLineDash([10, 10]);
+  x.beginPath(); x.moveTo(800, style === 'picture' ? 70 : 160); x.lineTo(800, H - 90); x.stroke();
+  x.setLineDash([]);
+
+  // ---- 왼쪽 ----
+  if (style === 'picture') {
+    // 그림엽서 앞면: 햇살 무늬 위에 큰 표지, 아래 리본에 제목
+    const PX = 56, PY = 56, PW = 720, PH = H - 112;
+    x.save(); x.beginPath(); x.rect(PX, PY, PW, PH); x.clip();
+    x.fillStyle = '#1F4D3A'; x.fillRect(PX, PY, PW, PH);
+    const ocx = PX + PW / 2, ocy = PY + PH * 0.44;
+    for (let i = 0; i < 36; i++) {
+      const a0 = (Math.PI * 2 * i) / 36, a1 = a0 + Math.PI / 36;
+      x.beginPath(); x.moveTo(ocx, ocy); x.arc(ocx, ocy, 900, a0, a1); x.closePath();
+      x.fillStyle = 'rgba(251,248,241,.07)'; x.fill();
+    }
+    x.beginPath(); x.arc(ocx, ocy, 230, 0, Math.PI * 2); x.fillStyle = 'rgba(255,212,85,.16)'; x.fill();
+    x.restore();
+    x.fillStyle = 'rgba(251,248,241,.85)'; x.font = '700 24px "Gowun Batang"'; x.textAlign = 'center';
+    x.fillText(quote ? '마음에 남은 한 문장' : '이 책을 당신에게', ocx, PY + 62);
+    if (quote) {
+      x.fillStyle = '#FFD455'; x.font = '700 120px Georgia, serif'; x.fillText('“', ocx, PY + 200);
+      let size = 42;
+      for (; size > 28; size -= 2) { x.font = `700 ${size}px "Gowun Batang"`; if (wrapText(x, quote.text, PW - 120).length * size * 1.6 <= 430) break; }
+      x.font = `700 ${size}px "Gowun Batang"`; x.fillStyle = '#FBF8F1';
+      let y = PY + 270; wrapText(x, quote.text, PW - 120, Math.floor(430 / (size * 1.6))).forEach((l) => { x.fillText(l, ocx, y); y += size * 1.6; });
+    } else {
+      const img = await loadImg(book.cover);
+      const cw = 270, ch = 392, cx0 = ocx - cw / 2, cy0 = ocy - ch / 2 - 10;
+      x.save(); x.shadowColor = 'rgba(0,0,0,.4)'; x.shadowBlur = 36; x.shadowOffsetY = 16;
+      rrect(x, cx0, cy0, cw, ch, 6); x.fillStyle = '#fff'; x.fill(); x.restore();
+      x.save(); rrect(x, cx0, cy0, cw, ch, 6); x.clip();
+      if (img) { const s = Math.max(cw / img.naturalWidth, ch / img.naturalHeight); x.drawImage(img, cx0 + (cw - img.naturalWidth * s) / 2, cy0 + (ch - img.naturalHeight * s) / 2, img.naturalWidth * s, img.naturalHeight * s); }
+      else genCoverCanvas(x, book, cx0, cy0, cw, ch);
+      x.restore();
+    }
+    // 리본 띠
+    const ry = PY + PH - 150, rw = PW - 90, rx = PX + 45;
+    x.fillStyle = '#7A2E2E';
+    x.beginPath(); x.moveTo(rx - 30, ry + 14); x.lineTo(rx + 20, ry + 14); x.lineTo(rx + 20, ry + 84); x.lineTo(rx - 30, ry + 84); x.lineTo(rx - 10, ry + 49); x.closePath(); x.fill();
+    x.beginPath(); x.moveTo(rx + rw + 30, ry + 14); x.lineTo(rx + rw - 20, ry + 14); x.lineTo(rx + rw - 20, ry + 84); x.lineTo(rx + rw + 30, ry + 84); x.lineTo(rx + rw + 10, ry + 49); x.closePath(); x.fill();
+    x.fillStyle = '#A33B36'; x.fillRect(rx, ry, rw, 72);
+    x.fillStyle = '#FBF8F1'; x.font = '700 36px "Gowun Batang"';
+    x.fillText(wrapText(x, book.title, rw - 40, 1)[0] || '', ocx, ry + 49);
+    x.font = '22px "Gowun Dodum"'; x.fillStyle = 'rgba(251,248,241,.8)';
+    x.fillText(quote ? [quote.page ? `${quote.page}쪽` : '', (book.authors || []).join(', ')].filter(Boolean).join(' · ') : (book.authors || []).join(', '), ocx, ry + 118);
+    x.textAlign = 'left';
+  } else if (quote) {
+    const qy = style === 'air' ? 300 : 320;
+    x.fillStyle = GOLD; x.font = '700 150px Georgia, serif'; x.fillText('“', LX - 6, qy);
     let size = 44;
-    for (; size > 28; size -= 2) { x.font = `700 ${size}px "Gowun Batang"`; if (wrapText(x, quote.text, LW).length * size * 1.65 <= 470) break; }
+    for (; size > 28; size -= 2) { x.font = `700 ${size}px "Gowun Batang"`; if (wrapText(x, quote.text, LW).length * size * 1.65 <= 460) break; }
     x.font = `700 ${size}px "Gowun Batang"`; x.fillStyle = INK;
-    const lines = wrapText(x, quote.text, LW, Math.floor(470 / (size * 1.65)));
-    let y = 330; lines.forEach((l) => { x.fillText(l, LX, y); y += size * 1.65; });
+    const lines = wrapText(x, quote.text, LW, Math.floor(460 / (size * 1.65)));
+    let y = qy + 30; lines.forEach((l) => { x.fillText(l, LX, y); y += size * 1.65; });
     x.font = '28px "Gowun Dodum"'; x.fillStyle = SOFT;
     x.fillText('— ' + (wrapText(x, [book.title, quote.page ? `${quote.page}쪽` : ''].filter(Boolean).join(' · '), LW - 40, 1)[0] || ''), LX, y + 20);
   } else {
     const img = await loadImg(book.cover);
-    const cw = 210, ch = 304, cy0 = 170;
+    const cw = 210, ch = 304, cy0 = 172, rot = style === 'kraft' ? 0.03 : -0.035;
     x.save(); x.shadowColor = 'rgba(42,46,43,.25)'; x.shadowBlur = 24; x.shadowOffsetY = 10;
-    x.translate(LX + cw / 2, cy0 + ch / 2); x.rotate(-0.035);
+    x.translate(LX + cw / 2, cy0 + ch / 2); x.rotate(rot);
     rrect(x, -cw / 2, -ch / 2, cw, ch, 6); x.fillStyle = '#fff'; x.fill(); x.restore();
-    x.save(); x.translate(LX + cw / 2, cy0 + ch / 2); x.rotate(-0.035); rrect(x, -cw / 2, -ch / 2, cw, ch, 6); x.clip();
+    x.save(); x.translate(LX + cw / 2, cy0 + ch / 2); x.rotate(rot); rrect(x, -cw / 2, -ch / 2, cw, ch, 6); x.clip();
     if (img) { const s = Math.max(cw / img.naturalWidth, ch / img.naturalHeight); x.drawImage(img, -img.naturalWidth * s / 2, -img.naturalHeight * s / 2, img.naturalWidth * s, img.naturalHeight * s); }
     else genCoverCanvas(x, book, -cw / 2, -ch / 2, cw, ch);
     x.restore();
-    // 오른쪽 옆에 제목·저자·별점·한 줄 평
+    if (style === 'kraft') { canvasTape(x, LX + 20, cy0 + 6, 120, 34, -0.6, '#BFE2D6'); canvasTape(x, LX + cw - 14, cy0 + ch - 8, 120, 34, -0.6, '#F4C2CF'); }
     const TX = LX + cw + 40, TW = LW - cw - 40;
-    let y = 222;
+    let y = 224;
     x.textAlign = 'left'; x.fillStyle = INK; x.font = '700 40px "Gowun Batang"';
     wrapText(x, book.title, TW, 3).forEach((l) => { x.fillText(l, TX, y); y += 50; });
     x.font = '26px "Gowun Dodum"'; x.fillStyle = SOFT; x.fillText(wrapText(x, (book.authors || []).join(', '), TW, 1)[0] || '', TX, y); y += 44;
     if (book.rating) {
-      for (let i = 0; i < 5; i++) { const sx = TX + 18 + i * 44, v = book.rating - i; canvasStar(x, sx, y, 17, '#EFE9DC'); if (v >= 1) canvasStar(x, sx, y, 17, GOLD); else if (v >= 0.5) { x.save(); x.beginPath(); x.rect(sx - 20, y - 20, 20, 40); x.clip(); canvasStar(x, sx, y, 17, GOLD); x.restore(); } }
+      const off = style === 'kraft' ? 'rgba(255,240,210,.5)' : '#EFE9DC', on = style === 'kraft' ? '#7E2F22' : style === 'kr' ? '#B23A2E' : GOLD;
+      for (let i = 0; i < 5; i++) { const sx = TX + 18 + i * 44, v = book.rating - i; canvasStar(x, sx, y, 17, off); if (v >= 1) canvasStar(x, sx, y, 17, on); else if (v >= 0.5) { x.save(); x.beginPath(); x.rect(sx - 20, y - 20, 20, 40); x.clip(); canvasStar(x, sx, y, 17, on); x.restore(); } }
       y += 54;
     }
     if (book.oneLine) { x.font = '700 30px "Gowun Batang"'; x.fillStyle = INK; wrapText(x, `“${book.oneLine}”`, TW, 3).forEach((l) => { x.fillText(l, TX, y); y += 44; }); }
-    // 아래: 서평 본문
     const review = (book.review || '').trim();
     if (review) {
-      let ry = 548;
+      let ry = 550;
       x.font = '400 27px "Gowun Batang"';
       const all = review.split(/\n+/).flatMap((p) => wrapText(x, p, LW));
       const fit = Math.floor((H - 110 - ry) / 46) + 1;
       const lines = all.slice(0, fit);
       if (all.length > fit) { let l = lines[fit - 1]; while (l && x.measureText(l + '…').width > LW) l = l.slice(0, -1); lines[fit - 1] = l + '…'; }
-      x.fillStyle = '#3A3E3B';
+      x.fillStyle = style === 'kraft' ? '#33230F' : '#3A3E3B';
       lines.forEach((l) => { x.fillText(l, LX, ry); ry += 46; });
     }
   }
 
   // ---- 오른쪽: 받는 사람 ----
   const RX = 850, RW = W - 70 - RX;
-  canvasStamp(x, W - 70 - 150, 70, 150, 184);
-  canvasPostmark(x, W - 70 - 150 - 64, 206, dateTxt);
-  const lineY = [520, 600, 680, 760];
+  if (style === 'kr') { x.setLineDash([8, 6]); x.strokeStyle = GOLD; x.lineWidth = 2; x.strokeRect(W - 70 - 174, 58, 174, 208); x.setLineDash([]); }
+  canvasStamp(x, W - 70 - 162, 70, 150, 184);
+  if (style === 'kraft') { // 우표 고정 테이프
+    canvasTape(x, W - 70 - 87, 70, 90, 28, 0.08, '#F5E6B8');
+  }
+  canvasPostmarkStyled(x, W - 70 - 162 - 64, 206, dateTxt, ST.mark);
+  // 그림엽서: 앞면이 그림이라 별점·한 줄 평을 오른쪽에
+  let ny = 340, noteMax = 3;
+  if (style === 'picture' && !quote && (book.rating || book.oneLine)) {
+    ny = 318;
+    if (book.rating) {
+      for (let i = 0; i < 5; i++) { const sx = RX + 16 + i * 40, v = book.rating - i; canvasStar(x, sx, ny - 10, 15, '#EFE9DC'); if (v >= 1) canvasStar(x, sx, ny - 10, 15, GOLD); else if (v >= 0.5) { x.save(); x.beginPath(); x.rect(sx - 18, ny - 28, 18, 36); x.clip(); canvasStar(x, sx, ny - 10, 15, GOLD); x.restore(); } }
+      ny += 46;
+    }
+    if (book.oneLine) { x.font = '700 30px "Gowun Batang"'; x.fillStyle = INK; x.textAlign = 'left'; wrapText(x, `“${book.oneLine}”`, RW, 2).forEach((l) => { x.fillText(l, RX, ny); ny += 44; }); }
+    ny += 16; noteMax = 1;
+  }
+  // 한마디
+  if (note) {
+    x.font = '400 30px "Gowun Batang"'; x.fillStyle = style === 'kraft' ? '#33230F' : '#3A3E3B'; x.textAlign = 'left';
+    wrapText(x, note, RW, noteMax).forEach((l) => { x.fillText(l, RX, ny); ny += 48; });
+  }
+  const lineY = style === 'picture' && !quote && (book.rating || book.oneLine) ? [580, 650, 720, 790] : [530, 610, 690, 770];
   x.strokeStyle = RULE; x.lineWidth = 2;
   lineY.forEach((ly) => { x.beginPath(); x.moveTo(RX, ly + 14); x.lineTo(W - 70, ly + 14); x.stroke(); });
-  // 한마디 (위쪽 여백, 손글씨 자리)
-  if (note) {
-    x.font = '400 30px "Gowun Batang"'; x.fillStyle = '#3A3E3B';
-    let ny = 330; wrapText(x, note, RW, 3).forEach((l) => { x.fillText(l, RX, ny); ny += 48; });
-  }
   x.textAlign = 'left';
   if (to) {
     x.font = '400 26px "Gowun Batang"'; x.fillStyle = GOLD; x.fillText('To.', RX, lineY[0]);
@@ -1512,10 +1626,31 @@ async function drawPostcard({ book, quote, to, note, from }) {
     x.font = '400 26px "Gowun Batang"'; x.fillStyle = GOLD; x.fillText('From.', W - 70 - nw - 14, lineY[3]);
     x.textAlign = 'left';
   }
-  x.font = '22px "Gowun Dodum"'; x.fillStyle = 'rgba(107,111,104,.8)'; x.textAlign = 'right';
-  x.fillText('책봄에서 보내는 엽서', W - 70, H - 46);
+  if (style === 'kr') { // 우편번호 칸
+    x.strokeStyle = GOLD; x.lineWidth = 2;
+    for (let i = 0; i < 5; i++) x.strokeRect(W - 70 - 5 * 46 + i * 46 + 6, 832, 40, 48);
+    x.font = '20px "Gowun Dodum"'; x.fillStyle = GOLD; x.textAlign = 'right'; x.fillText('우편번호', W - 70 - 5 * 46 - 4, 864);
+  }
+  x.font = '22px "Gowun Dodum"'; x.fillStyle = style === 'kraft' ? 'rgba(51,35,15,.7)' : 'rgba(107,111,104,.8)'; x.textAlign = style === 'kr' ? 'left' : 'right';
+  x.fillText('책봄에서 보내는 엽서', style === 'kr' ? RX : W - 70, H - 46 - (style === 'kr' ? 14 : 0));
   x.textAlign = 'left';
   return c;
+}
+function canvasPostmarkStyled(x, cx, cy, dateTxt, color) {
+  x.save();
+  x.strokeStyle = color; x.fillStyle = color;
+  x.lineWidth = 3; x.beginPath(); x.arc(cx, cy, 64, 0, Math.PI * 2); x.stroke();
+  x.lineWidth = 2; x.beginPath(); x.arc(cx, cy, 52, 0, Math.PI * 2); x.stroke();
+  x.textAlign = 'center'; x.font = '700 17px "Gowun Batang"'; x.fillText('책봄 우체국', cx, cy - 14);
+  x.font = '18px "Gowun Dodum"'; x.fillText(dateTxt, cx, cy + 14);
+  x.lineWidth = 3;
+  for (let k = 0; k < 4; k++) {
+    const yy = cy - 24 + k * 16;
+    x.beginPath(); x.moveTo(cx + 76, yy);
+    for (let i = 0; i <= 6; i++) x.quadraticCurveTo(cx + 84 + i * 22, yy + (i % 2 ? 7 : -7), cx + 94 + i * 22, yy);
+    x.stroke();
+  }
+  x.restore();
 }
 
 /* ---------- 편지 카드: 책과 함께 건네는 마음 ---------- */
