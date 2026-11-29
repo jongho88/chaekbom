@@ -1,0 +1,1499 @@
+'use strict';
+/* =========================================================
+   책봄 — 나만의 봄 책장 (개인용 PWA)
+   데이터는 이 기기의 IndexedDB에만 저장됩니다.
+   ========================================================= */
+
+/* ---------- 작은 도우미 ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const pad = (n) => String(n).padStart(2, '0');
+const isoDate = (d = new Date()) => { d = new Date(d); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const today = () => isoDate();
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const hash = (s) => { let h = 2166136261; for (const ch of String(s)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+const fmtDate = (s) => { if (!s) return ''; const [y, m, d] = s.split('-'); return `${y}. ${+m}. ${+d}.`; };
+const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+
+/* ---------- 상수 ---------- */
+const STATUS = {
+  want: { label: '읽고 싶은 책', short: '읽고 싶은', color: '#F4A3B6' },
+  reading: { label: '읽는 중', short: '읽는 중', color: '#7DB860' },
+  done: { label: '다 읽음', short: '다 읽음', color: '#FFD455' },
+  stopped: { label: '중단', short: '중단', color: '#C9BFB2' },
+};
+const STATUS_KEYS = ['want', 'reading', 'done', 'stopped'];
+const DEFAULT_GENRES = ['소설', '에세이', '시', '인문', '역사', '과학', '경제·경영', '자기계발', '신앙', '어린이', '기타'];
+const DEFAULT_SETTINGS = {
+  kakaoKey: '', goals: {}, genres: DEFAULT_GENRES, lastBackupAt: null, booksAtBackup: 0,
+  backupSnoozeUntil: 0, shelfView: 'shelf', installDismissed: false, theme: 'store',
+};
+const COVER_PALETTES = [
+  ['#FDE3EA', '#F4A3B6'], ['#E3F2D3', '#7DB860'], ['#FFF2BF', '#F2C230'],
+  ['#DDF0F3', '#7CC2CF'], ['#F1E6FA', '#C2A0DC'], ['#FFE6D5', '#F2A779'],
+];
+const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
+
+/* ---------- 상태 ---------- */
+const S = {
+  books: [], quotes: [], settings: { ...DEFAULT_SETTINGS },
+  shelf: { status: 'all', q: '', sort: 'recent', genre: '', tag: '' },
+  quoteQ: '', statsYear: new Date().getFullYear(), quoteShift: 0,
+  lastRoute: '', form: null, sheetClose: null,
+};
+
+/* =========================================================
+   저장소 (IndexedDB)
+   ========================================================= */
+const DB = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('chaekbom', 1);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        if (!d.objectStoreNames.contains('books')) d.createObjectStore('books', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('quotes')) d.createObjectStore('quotes', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('kv')) d.createObjectStore('kv');
+      };
+      r.onsuccess = () => { this.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  run(store, mode, fn) {
+    return new Promise((res, rej) => {
+      const t = this.db.transaction(store, mode);
+      let out;
+      const req = fn(t.objectStore(store));
+      if (req) req.onsuccess = () => { out = req.result; };
+      t.oncomplete = () => res(out);
+      t.onerror = () => rej(t.error);
+      t.onabort = () => rej(t.error);
+    });
+  },
+  all: (s) => DB.run(s, 'readonly', (st) => st.getAll()),
+  get: (s, k) => DB.run(s, 'readonly', (st) => st.get(k)),
+  put: (s, v, k) => DB.run(s, 'readwrite', (st) => (k === undefined ? st.put(v) : st.put(v, k))),
+  del: (s, k) => DB.run(s, 'readwrite', (st) => st.delete(k)),
+  clear: (s) => DB.run(s, 'readwrite', (st) => st.clear()),
+};
+
+async function loadAll() {
+  S.books = (await DB.all('books')) || [];
+  S.quotes = (await DB.all('quotes')) || [];
+  const st = await DB.get('kv', 'settings');
+  S.settings = { ...DEFAULT_SETTINGS, ...(st || {}) };
+  if (!Array.isArray(S.settings.genres) || !S.settings.genres.length) S.settings.genres = [...DEFAULT_GENRES];
+}
+const saveSettings = () => DB.put('kv', S.settings, 'settings').catch(dbErr);
+const getBook = (id) => S.books.find((b) => b.id === id);
+async function saveBook(b) {
+  b.updatedAt = Date.now();
+  const i = S.books.findIndex((x) => x.id === b.id);
+  if (i >= 0) S.books[i] = b; else S.books.push(b);
+  try { await DB.put('books', b); } catch (e) { dbErr(e); }
+}
+async function saveQuote(q) {
+  q.updatedAt = Date.now();
+  const i = S.quotes.findIndex((x) => x.id === q.id);
+  if (i >= 0) S.quotes[i] = q; else S.quotes.push(q);
+  try { await DB.put('quotes', q); } catch (e) { dbErr(e); }
+}
+function dbErr(e) { console.error(e); toast('저장에 실패했어요. 저장 공간을 확인해 주세요.'); }
+
+/* =========================================================
+   일러스트 (손그림 SVG)
+   ========================================================= */
+const INK = '#4A3F35';
+const LEAF = (x, y, s, a, flip = false, fill = '#8CC56B') =>
+  `<path transform="translate(${x} ${y}) rotate(${a}) scale(${flip ? -s : s} ${s})" d="M0 0 Q12 -13 30 -4 Q15 9 0 0Z" fill="${fill}"/>`;
+const FLOWER = (cx, cy, r, petal, center = '#FFD455', n = 5) => {
+  let p = '';
+  for (let i = 0; i < n; i++) {
+    const a = (Math.PI * 2 * i) / n - Math.PI / 2;
+    p += `<ellipse cx="${(cx + Math.cos(a) * r).toFixed(1)}" cy="${(cy + Math.sin(a) * r).toFixed(1)}" rx="${(r * 0.78).toFixed(1)}" ry="${(r * 0.62).toFixed(1)}" transform="rotate(${((a * 180) / Math.PI + 90).toFixed(0)} ${(cx + Math.cos(a) * r).toFixed(1)} ${(cy + Math.sin(a) * r).toFixed(1)})" fill="${petal}"/>`;
+  }
+  return p + `<circle cx="${cx}" cy="${cy}" r="${(r * 0.55).toFixed(1)}" fill="${center}"/>`;
+};
+const G = (inner, sw = 2.4) =>
+  `<g filter="url(#wobble)" stroke="${INK}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${inner}</g>`;
+
+function sproutSVG(stage = 0) {
+  const pot = `<path d="M60 140 L140 140 L131 186 Q130 192 124 192 L76 192 Q70 192 69 186Z" fill="#F7C3AE"/>
+    <rect x="52" y="127" width="96" height="18" rx="7" fill="#F2A98E"/>
+    <ellipse cx="100" cy="129" rx="40" ry="5" fill="#9C7656"/>
+    <path d="M78 160 q8 -5 16 0 t16 0" fill="none" stroke-width="2"/>`;
+  let plant = '';
+  if (stage === 0) {
+    plant = `<ellipse cx="100" cy="125" rx="7" ry="4.5" fill="#B48558"/>
+      <path d="M86 112 l-4 -4 M114 112 l4 -4 M100 106 v-6" stroke-width="2"/>`;
+  } else {
+    const top = [0, 108, 76, 56, 58, 58][stage];
+    plant += `<path d="M100 129 C98 ${top + 30} 102 ${top + 14} 100 ${top}" fill="none" stroke-width="2.8"/>`;
+    if (stage === 1) plant += LEAF(100, 112, 0.75, -150, false) + LEAF(100, 112, 0.75, -30, false);
+    if (stage >= 2) plant += LEAF(100, 114, 1.05, -165, false) + LEAF(100, 110, 1.05, -15, false) + LEAF(100, 88, 0.85, -150) + LEAF(100, 86, 0.85, -30);
+    if (stage === 3) plant += `<path d="M93 60 Q100 46 107 60 Q100 64 93 60Z" fill="#8CC56B"/><ellipse cx="100" cy="46" rx="9" ry="13" fill="#F4A3B6"/>`;
+    if (stage >= 4) plant += FLOWER(100, 46, 13, '#F4A3B6');
+    if (stage === 5) {
+      plant += `<path d="M100 96 Q120 86 132 70 M100 102 Q80 92 68 76" fill="none" stroke-width="2.4"/>` +
+        FLOWER(134, 66, 9, '#FFD455', '#F2A779') + FLOWER(66, 72, 9, '#FFFFFF', '#FFD455') +
+        `<g transform="translate(148 30) rotate(15)"><ellipse cx="-7" cy="0" rx="8" ry="6" fill="#BFE2E8"/><ellipse cx="7" cy="0" rx="8" ry="6" fill="#BFE2E8"/><path d="M0 -6 v12" stroke-width="2.4"/></g>`;
+    }
+  }
+  return `<svg viewBox="0 0 200 200" class="sprout" aria-hidden="true">
+    <ellipse cx="100" cy="112" rx="86" ry="80" fill="${stage >= 4 ? '#FDE3EA' : '#E3F2D3'}" opacity=".75" filter="url(#wash)"/>
+    ${G(pot + plant)}</svg>`;
+}
+
+function logoSVG() {
+  return `<svg viewBox="0 0 48 48" aria-hidden="true">${G(`
+    <path d="M24 30 C24 22 23 18 24 12" fill="none" stroke-width="2.2"/>
+    ${LEAF(24, 19, 0.5, -160)}${LEAF(24, 16, 0.5, -20)}
+    <path d="M5 32 Q14 27 24 32 Q34 27 43 32 L43 41 Q34 36 24 41 Q14 36 5 41Z" fill="#FFFDF8"/>
+    <path d="M24 32 V41" stroke-width="2"/>
+    ${FLOWER(10, 22, 3.4, '#F4A3B6')}`, 2)}</svg>`;
+}
+
+function decoSVG(kind) {
+  if (kind === 0) // 화분
+    return `<svg viewBox="0 0 80 120">${G(`
+      <path d="M40 76 C38 60 40 46 40 34" fill="none"/>
+      ${LEAF(40, 70, 1, -170)}${LEAF(40, 64, 1, -12)}${LEAF(40, 50, 0.85, -150)}${LEAF(40, 46, 0.85, -35)}${LEAF(40, 36, 0.6, -95)}
+      <path d="M20 80 H60 L55 114 Q54 118 50 118 H30 Q26 118 25 114Z" fill="#F7C3AE"/>
+      <rect x="16" y="74" width="48" height="11" rx="5" fill="#F2A98E"/>`, 2)}</svg>`;
+  if (kind === 1) // 튤립 꽃병
+    return `<svg viewBox="0 0 80 120">${G(`
+      <path d="M32 70 Q30 50 24 34 M40 70 V28 M48 70 Q52 52 58 38" fill="none" stroke-width="2"/>
+      ${LEAF(38, 62, 0.7, -120, false)}
+      <path d="M18 36 Q16 22 22 18 L25 24 L28 17 Q34 22 30 36 Q24 40 18 36Z" fill="#F4A3B6"/>
+      <path d="M34 30 Q32 16 37 11 L40 17 L44 10 Q49 16 46 30 Q40 34 34 30Z" fill="#FFD455"/>
+      <path d="M52 40 Q51 27 56 23 L59 29 L62 22 Q67 28 64 40 Q58 44 52 40Z" fill="#F2A779"/>
+      <path d="M26 72 Q24 92 28 112 Q30 118 40 118 Q50 118 52 112 Q56 92 54 72Z" fill="#DDF0F3"/>
+      <path d="M26 74 H54" stroke-width="2"/>`, 2)}</svg>`;
+  return `<svg viewBox="0 0 80 120">${G(`
+      <path d="M40 80 Q38 60 34 44 M40 80 Q44 62 50 50 M40 80 V40" fill="none" stroke-width="1.8"/>
+      ${FLOWER(34, 42, 7, '#FFFFFF')}${FLOWER(50, 48, 6, '#FFFFFF')}${FLOWER(40, 32, 7, '#FFFFFF')}
+      <rect x="20" y="78" width="40" height="40" rx="10" fill="#E3F2D3"/>
+      <path d="M22 90 H58" stroke-width="1.8"/>`, 2)}</svg>`;
+}
+
+function springSVG() {
+  return `<svg viewBox="0 0 220 150" aria-hidden="true">
+    <ellipse cx="110" cy="92" rx="100" ry="56" fill="#E3F2D3" opacity=".8" filter="url(#wash)"/>
+    ${G(`
+    <path d="M110 92 C108 70 112 56 110 40" fill="none"/>
+    ${LEAF(110, 66, 1.1, -160)}${LEAF(110, 60, 1.1, -20)}${FLOWER(110, 36, 9, '#F4A3B6')}
+    <path d="M30 100 Q70 84 110 100 Q150 84 190 100 L190 132 Q150 116 110 132 Q70 116 30 132Z" fill="#FFFDF8"/>
+    <path d="M110 100 V132" />
+    <path d="M48 104 Q72 96 96 106 M48 114 Q72 106 96 116 M124 106 Q148 96 172 104 M124 116 Q148 106 172 114" fill="none" stroke-width="1.6" stroke="#C9B9A6"/>
+    ${FLOWER(38, 70, 7, '#FFD455', '#F2A779')}${FLOWER(184, 64, 7, '#FFFFFF')}
+    <g transform="translate(160 30) rotate(-12)"><ellipse cx="-7" cy="0" rx="8" ry="6" fill="#FDE3EA"/><ellipse cx="7" cy="0" rx="8" ry="6" fill="#FDE3EA"/><path d="M0 -6 v12" stroke-width="2"/></g>`, 2.2)}
+  </svg>`;
+}
+
+
+/* 섹션 제목용 손그림 아이콘 */
+const SI = (inner) => `<svg viewBox="0 0 32 32" aria-hidden="true"><g stroke="${INK}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${inner}</g></svg>`;
+const SEC = {
+  book: SI('<path d="M4 9 Q10 6 16 9 Q22 6 28 9 V25 Q22 22 16 25 Q10 22 4 25Z" fill="#E3F2D3"/><path d="M16 9V25"/>'),
+  flower: SI(FLOWER(16, 16, 6, '#F4A3B6')),
+  sprout: SI('<path d="M16 28 V15" fill="none"/>' + LEAF(16, 19, 0.5, -160) + LEAF(16, 16, 0.5, -20)),
+  star: SI(`<path transform="translate(4 4)" d="${'M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3L2.9 9.5l6.3-.9z'}" fill="#FFD455"/>`),
+  calendar: SI('<rect x="5" y="7" width="22" height="20" rx="4" fill="#FDE3EA"/><path d="M5 13H27M11 4V9M21 4V9"/><circle cx="12" cy="19" r="1.3" fill="#4A3F35"/><circle cx="20" cy="19" r="1.3" fill="#4A3F35"/>'),
+  ribbon: SI('<circle cx="16" cy="12" r="7" fill="#FFD455"/><path d="M11 17 L8 28 L13 25 L16 29 L18 19 M21 17 L24 28 L19 25" fill="#F4A3B6"/>'),
+  key: SI('<circle cx="11" cy="16" r="6" fill="#FFF2BF"/><path d="M17 16H28M24 16V20M27 16V19" fill="none"/>'),
+  tag: SI('<path d="M5 6H15L27 18L18 27L5 14Z" fill="#DDF0F3"/><circle cx="10.5" cy="11.5" r="1.8" fill="#FFFDF8"/>'),
+  box: SI('<path d="M6 11L16 6L26 11V23L16 28L6 23Z" fill="#FFF2BF"/><path d="M6 11L16 16L26 11M16 16V28"/>'),
+  phone: SI('<rect x="9" y="4" width="14" height="24" rx="3.5" fill="#E3F2D3"/><path d="M14 24H18"/>'),
+  bell: SI('<path d="M9 21V15a7 7 0 0 1 14 0v6l2 3H7z" fill="#FFF2BF"/><path d="M14 27h4"/>'),
+};
+
+const ICON = {
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-6.5 8 6.5V20a1 1 0 0 1-1 1h-4.5v-5.5h-5V21H5a1 1 0 0 1-1-1z"/></svg>',
+  shelf: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 4h3.5v16H4.5zM10 6h3.5v14H10zM15.6 6.2l3-.8 3.4 13.6-3 .8zM3 21h18"/></svg>',
+  stats: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 20v-7M12 20V6M19 20v-10M3 21h18"/></svg>',
+  quote: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7h5v5c0 3-1.6 5-4.5 6M14 7h5v5c0 3-1.6 5-4.5 6"/></svg>',
+  settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M18 7h2M4 17h3M11 17h9"/><circle cx="15.5" cy="7" r="2.3"/><circle cx="8.5" cy="17" r="2.3"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+  barcode: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M16.5 8v8"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1-4L16 5l3 3L8 19z M14 7l3 3"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>',
+  share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7.5 7.5L12 3l4.5 4.5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>',
+  grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>',
+  list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2"/><circle cx="4.5" cy="12" r="1.2"/><circle cx="4.5" cy="18" r="1.2"/></svg>',
+  back: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  card: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 15h8M8 18h5"/><circle cx="12" cy="9" r="2.6"/></svg>',
+  camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+};
+const STAR_PATH = 'M12 2.8l2.8 5.8 6.3.9-4.6 4.4 1.1 6.3L12 17.2l-5.6 3 1.1-6.3L2.9 9.5l6.3-.9z';
+const STAR_E = `<svg viewBox="0 0 24 24"><path d="${STAR_PATH}" fill="#FFF7DA" stroke="#EBC54E" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+const STAR_F = `<svg viewBox="0 0 24 24"><path d="${STAR_PATH}" fill="#FFD455" stroke="#E0A91F" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+
+/* =========================================================
+   조각 UI
+   ========================================================= */
+function palette(key) { return COVER_PALETTES[hash(key) % COVER_PALETTES.length]; }
+const STORE_COVERS = ['#1F4D3A', '#2C3A55', '#7A2E2E', '#9A7536', '#46574F', '#5E4636', '#2E5866'];
+const isStore = () => S.settings.theme === 'store';
+const storeCover = (key) => STORE_COVERS[hash(key) % STORE_COVERS.length];
+function coverHTML(b) {
+  const [bg, ac] = palette(b.title || b.id || '');
+  const authors = (b.authors || []).join(', ');
+  const img = b.cover ? `<img src="${esc(b.cover)}" alt="" loading="lazy" style="position:absolute;inset:0;z-index:1" onerror="this.remove()">` : '';
+  if (isStore()) return `<div class="cover">${img}<div class="gen-cover store" style="background:${storeCover(b.title || b.id || '')}">
+      <div class="gt">${esc(b.title || '제목 없음')}</div><div class="rule"></div><div class="ga">${esc(authors)}</div></div></div>`;
+  return `<div class="cover">
+    ${img}
+    <div class="gen-cover" style="background:${bg}">
+      <div class="gt">${esc(b.title || '제목 없음')}</div>
+      <svg viewBox="0 0 40 30">${FLOWER(14, 15, 5, ac)}${LEAF(26, 20, 0.45, -40, false, '#8CC56B')}</svg>
+      <div class="ga">${esc(authors)}</div>
+    </div></div>`;
+}
+function starsHTML(v = 0, interactive = false, size = 15) {
+  let h = `<span class="stars${interactive ? ' big' : ''}"${interactive ? '' : ` style="--s:${size}px"`}>`;
+  for (let i = 1; i <= 5; i++) {
+    const w = v >= i ? 100 : v >= i - 0.5 ? 50 : 0;
+    h += `<span class="star" style="--w:${w}%">${STAR_E}<span class="f">${STAR_F}</span>${interactive
+      ? `<button class="h l" data-act="rate" data-v="${i - 0.5}" aria-label="${i - 0.5}점"></button><button class="h r" data-act="rate" data-v="${i}" aria-label="${i}점"></button>` : ''}</span>`;
+  }
+  return h + '</span>';
+}
+const pill = (st) => `<span class="pill st-${st}">${STATUS[st]?.short || ''}</span>`;
+function progressOf(b) {
+  const pages = +b.pages || 0;
+  const cur = b.status === 'done' ? pages || +b.currentPage || 0 : +b.currentPage || 0;
+  const pct = pages ? Math.round((clamp(cur, 0, pages) / pages) * 100) : b.status === 'done' ? 100 : 0;
+  return { pages, cur, pct };
+}
+function progressHTML(b, pink = false) {
+  const { pages, cur, pct } = progressOf(b);
+  return `<div class="progress${pink ? ' pink' : ''}"><i style="width:${pct}%"></i></div>
+    <div class="progress-txt"><span>${pages ? `${cur} / ${pages}쪽` : cur ? `${cur}쪽까지` : '쪽수를 기록해 보세요'}</span><span>${pages ? pct + '%' : ''}</span></div>`;
+}
+const sheetHead = (title) => `<div class="grab"></div><div class="sheet-h"><h3>${title}</h3><button class="x" data-act="closeSheet" aria-label="닫기">✕</button></div>`;
+const finishedDate = (b) => (b.status === 'done' ? b.endDate || isoDate(b.updatedAt) : null);
+
+/* =========================================================
+   화면들
+   ========================================================= */
+const VIEWS = {};
+
+/* ----- 홈 ----- */
+VIEWS.home = () => {
+  const d = new Date();
+  const reading = S.books.filter((b) => b.status === 'reading').sort((a, b) => b.updatedAt - a.updatedAt);
+  const year = d.getFullYear();
+  const goal = +S.settings.goals[year] || 0;
+  const doneCount = S.books.filter((b) => (finishedDate(b) || '').startsWith(String(year))).length;
+  const q = todayQuote();
+  const qb = q && getBook(q.bookId);
+
+  let banners = '';
+  if (showInstallTip()) banners += `<div class="banner pink"><div class="bi">${SEC.phone}</div><div class="bt"><b>홈 화면에 추가해 주세요</b>Safari 아래 <b style="display:inline">공유 버튼 → 홈 화면에 추가</b>를 누르면 앱처럼 쓰고, 기록도 더 안전하게 보관돼요.</div><button class="x" data-act="dismissInstall" aria-label="닫기">✕</button></div>`;
+  if (backupDue()) banners += `<div class="banner"><div class="bi">${SEC.bell}</div><div class="bt"><b>백업할 때가 됐어요</b>기록을 파일로 저장해 두면 폰을 바꿔도 안심이에요.<div class="btn-row" style="margin-top:8px"><button class="btn sm sun" data-act="exportBackup">지금 백업</button><button class="btn sm ghost" data-act="snoozeBackup">나중에</button></div></div></div>`;
+
+  return `
+  <header class="top">
+    <div class="logo">${logoSVG()}책봄</div>
+    <div class="date-chip">${d.getMonth() + 1}월 ${d.getDate()}일 ${WEEK[d.getDay()]}요일</div>
+  </header>
+  ${banners}
+  <section class="sec">
+    <div class="sec-h"><h2>${SEC.book}읽는 중</h2>${reading.length ? `<a class="more" href="#/shelf" data-act="shelfFilter" data-st="reading">모두 보기</a>` : ''}</div>
+    ${reading.length ? `<div class="reading-scroll${reading.length === 1 ? ' only' : ''}">${reading.map((b) => `
+      <div class="card reading-card washed" style="--wash:rgba(125,184,96,.20)">
+        <a href="#/book/${b.id}">${coverHTML(b)}</a>
+        <div class="info">
+          <a href="#/book/${b.id}"><div class="t">${esc(b.title)}</div><div class="a">${esc((b.authors || []).join(', '))}</div></a>
+          <div class="bottom">${progressHTML(b)}
+            <button class="btn sm block" style="margin-top:8px" data-act="openProgress" data-id="${b.id}">${ICON.pencil}오늘 읽은 쪽수</button></div>
+        </div>
+      </div>`).join('')}</div>`
+      : `<div class="card empty">${springSVG()}<p>${S.books.length ? '지금 읽고 있는 책이 없어요.<br>책장에서 한 권 골라 볼까요?' : '책봄에 오신 걸 환영해요!<br>첫 책을 책장에 꽂아 보세요.'}</p>
+        ${S.books.length ? `<a class="btn" href="#/shelf">책장 열기</a>` : `<button class="btn pink" data-act="openAdd">${ICON.plus}첫 책 추가하기</button>`}</div>`}
+  </section>
+
+  <section class="sec">
+    <div class="sec-h"><h2>${SEC.flower}오늘의 문장</h2>${S.quotes.length > 1 ? `<button class="more" data-act="nextQuote">다른 문장 ↻</button>` : ''}</div>
+    ${q ? `<div class="quote-card"><div class="qm">“</div>
+        <blockquote>${esc(q.text)}</blockquote>
+        <div class="src">— <a href="#/book/${qb ? qb.id : ''}">${esc(qb ? qb.title : '')}</a>${q.page ? ` · ${esc(q.page)}쪽` : ''}</div></div>`
+      : `<div class="quote-card center"><svg viewBox="0 0 120 60" style="width:120px;margin:0 auto">${G(FLOWER(30, 32, 9, '#F4A3B6') + FLOWER(60, 26, 11, '#FFD455', '#F2A779') + FLOWER(90, 34, 8, '#FFFFFF'), 2)}</svg>
+        <p class="muted" style="margin:8px 0 0;position:relative">마음에 드는 문장을 저장하면<br>여기에 매일 하나씩 피어나요.</p></div>`}
+  </section>
+
+  <section class="sec">
+    <div class="sec-h"><h2>${SEC.sprout}${year}년 독서 목표</h2><a class="more" href="#/stats">통계 보기</a></div>
+    <div class="card goal-card">
+      ${sproutSVG(goalStage(doneCount, goal))}
+      <div style="flex:1">
+        ${goal ? `<div class="num">${doneCount}<small> / ${goal}권</small></div><div class="progress pink"><i style="width:${Math.min(100, Math.round((doneCount / goal) * 100))}%"></i></div>
+          <div class="small muted">${goalMessage(doneCount, goal)}</div>`
+        : `<div class="num">${doneCount}<small>권 읽었어요</small></div><p class="small muted" style="margin:6px 0 10px">목표를 정하면 새싹이 꽃으로 자라요.</p><button class="btn sm" data-act="openGoal">목표 정하기</button>`}
+      </div>
+    </div>
+  </section>`;
+};
+function goalStage(n, goal) {
+  if (!goal) return n > 0 ? 1 : 0;
+  const r = n / goal;
+  return n === 0 ? 0 : r < 0.25 ? 1 : r < 0.5 ? 2 : r < 0.75 ? 3 : r < 1 ? 4 : 5;
+}
+function goalMessage(n, goal) {
+  const left = goal - n;
+  if (left <= 0) return '목표 달성! 꽃이 활짝 피었어요 🌸';
+  if (n === 0) return '씨앗을 심었어요. 첫 완독을 기다려요.';
+  return `${left}권 더 읽으면 꽃이 활짝 피어요.`;
+}
+function todayQuote() {
+  if (!S.quotes.length) return null;
+  const sorted = [...S.quotes].sort((a, b) => a.createdAt - b.createdAt);
+  return sorted[(hash(today()) + S.quoteShift) % sorted.length];
+}
+function backupDue() {
+  if (!S.books.length || Date.now() < (S.settings.backupSnoozeUntil || 0)) return false;
+  const base = S.settings.lastBackupAt || Math.min(...S.books.map((b) => b.createdAt || Date.now()));
+  const days = (Date.now() - base) / 864e5;
+  return days >= 30 || S.books.length - (S.settings.booksAtBackup || 0) >= 10;
+}
+const isIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const showInstallTip = () => isIOS() && !isStandalone() && !S.settings.installDismissed;
+
+/* ----- 책장 ----- */
+VIEWS.shelf = () => {
+  const counts = { all: S.books.length };
+  STATUS_KEYS.forEach((k) => (counts[k] = S.books.filter((b) => b.status === k).length));
+  const tags = [...new Set(S.books.flatMap((b) => b.tags || []))].sort((a, b) => a.localeCompare(b, 'ko'));
+  const usedGenres = [...new Set(S.books.map((b) => b.genre).filter(Boolean))];
+  const f = S.shelf;
+  const view = S.settings.shelfView;
+  return `
+  <header class="top"><div><h1 class="page-title">내 책장</h1><p class="page-sub">${S.books.length}권의 책이 꽂혀 있어요</p></div>
+    <div class="views" role="group" aria-label="보기 방식">
+      <button class="${view === 'shelf' ? 'on' : ''}" data-act="shelfView" data-v="shelf" aria-label="책장 보기">${ICON.shelf}</button>
+      <button class="${view === 'grid' ? 'on' : ''}" data-act="shelfView" data-v="grid" aria-label="격자 보기">${ICON.grid}</button>
+      <button class="${view === 'list' ? 'on' : ''}" data-act="shelfView" data-v="list" aria-label="목록 보기">${ICON.list}</button>
+    </div></header>
+  <label class="search">${ICON.search}<input id="shelfQ" type="search" placeholder="제목, 저자, 태그로 찾기" value="${esc(f.q)}" autocomplete="off"></label>
+  <div class="chips">
+    <button class="chip${f.status === 'all' ? ' on' : ''}" data-act="shelfStatus" data-st="all">전체<span class="n">${counts.all}</span></button>
+    ${STATUS_KEYS.map((k) => `<button class="chip${f.status === k ? ' on' : ''}" data-act="shelfStatus" data-st="${k}">${STATUS[k].label}<span class="n">${counts[k]}</span></button>`).join('')}
+  </div>
+  <div class="toolbar">
+    <select class="sel" data-shelf="sort" aria-label="정렬">
+      ${[['recent', '최근 추가순'], ['title', '제목순'], ['rating', '별점 높은순'], ['finished', '완독일순']].map(([v, l]) => `<option value="${v}"${f.sort === v ? ' selected' : ''}>${l}</option>`).join('')}
+    </select>
+    ${usedGenres.length ? `<select class="sel" data-shelf="genre" aria-label="장르"><option value="">모든 장르</option>${usedGenres.map((g) => `<option${f.genre === g ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}
+    ${tags.length ? `<select class="sel" data-shelf="tag" aria-label="태그"><option value="">모든 태그</option>${tags.map((t) => `<option value="${esc(t)}"${f.tag === t ? ' selected' : ''}>#${esc(t)}</option>`).join('')}</select>` : ''}
+  </div>
+  <div id="shelfList"></div>`;
+};
+function filteredBooks() {
+  const f = S.shelf;
+  let arr = [...S.books];
+  if (f.status !== 'all') arr = arr.filter((b) => b.status === f.status);
+  if (f.genre) arr = arr.filter((b) => b.genre === f.genre);
+  if (f.tag) arr = arr.filter((b) => (b.tags || []).includes(f.tag));
+  if (f.q.trim()) {
+    const q = f.q.trim().toLowerCase();
+    arr = arr.filter((b) => [b.title, (b.authors || []).join(' '), b.publisher, b.oneLine, (b.tags || []).join(' '), b.genre].join(' ').toLowerCase().includes(q));
+  }
+  const by = {
+    recent: (a, b) => (b.createdAt || 0) - (a.createdAt || 0),
+    title: (a, b) => (a.title || '').localeCompare(b.title || '', 'ko'),
+    rating: (a, b) => (b.rating || 0) - (a.rating || 0) || (b.createdAt || 0) - (a.createdAt || 0),
+    finished: (a, b) => (finishedDate(b) || '').localeCompare(finishedDate(a) || ''),
+  };
+  return arr.sort(by[f.sort] || by.recent);
+}
+function renderShelfList() {
+  const el = $('#shelfList');
+  if (!el) return;
+  if (!S.books.length) {
+    el.innerHTML = `<div class="card empty">${springSVG()}<p>아직 책장이 비어 있어요.<br>바코드를 찍거나 제목으로 찾아 첫 책을 꽂아 보세요.</p><button class="btn pink" data-act="openAdd">${ICON.plus}책 추가하기</button></div>`;
+    return;
+  }
+  const books = filteredBooks();
+  const view = S.settings.shelfView;
+  if (view === 'grid') {
+    el.innerHTML = books.length ? `<div class="grid">${books.map((b) => `<a class="grid-item" href="#/book/${b.id}">${coverHTML(b)}<div class="t">${esc(b.title)}</div>${b.rating ? starsHTML(b.rating, false, 13) : `<div class="small">${pill(b.status)}</div>`}</a>`).join('')}</div>`
+      : `<p class="center muted">조건에 맞는 책이 없어요.</p>`;
+    return;
+  }
+  if (view === 'list') {
+    el.innerHTML = books.length ? `<div class="list">${books.map((b) => `<a class="list-item" href="#/book/${b.id}">${coverHTML(b)}<div class="info">
+      <div class="t">${esc(b.title)} ${pill(b.status)}</div><div class="a">${esc((b.authors || []).join(', '))}${b.genre ? ` · ${esc(b.genre)}` : ''}</div>
+      ${b.rating ? starsHTML(b.rating, false, 14) : ''}${b.oneLine ? `<div class="ol">“${esc(b.oneLine)}”</div>` : ''}
+      ${b.status === 'reading' ? progressHTML(b) : ''}</div></a>`).join('')}</div>`
+      : `<p class="center muted">조건에 맞는 책이 없어요.</p>`;
+    return;
+  }
+  // 일러스트 책장
+  const per = matchMedia('(min-width:480px)').matches ? 5 : 4;
+  const rows = [];
+  if (!books.length) rows.push([], [{ deco: 0 }, { deco: 1 }, { deco: 2 }]);
+  else {
+    const items = [];
+    books.forEach((b, i) => { items.push({ b }); if ((i + 1) % 7 === 0) items.push({ deco: Math.floor(i / 7) % 3 }); });
+    if (books.length < per) items.push({ deco: 1 });
+    for (let i = 0; i < items.length; i += per) rows.push(items.slice(i, i + per));
+    if (rows.length === 1) rows.push([{ deco: 2 }, { deco: 0 }]);
+  }
+  el.innerHTML = `<div class="bookcase">${rows.map((row) => `<div class="shelf-row">${row.map((it) => {
+    if (it.deco !== undefined) return `<div class="shelf-deco" aria-hidden="true">${decoSVG(it.deco)}</div>`;
+    const b = it.b; const h = hash(b.id);
+    const tilt = h % 5 === 0 ? -3 : h % 7 === 0 ? 2.5 : 0;
+    return `<a class="shelf-book" href="#/book/${b.id}" style="transform:rotate(${tilt}deg)" aria-label="${esc(b.title)}"><span class="mark m-${b.status}"></span>${coverHTML(b)}</a>`;
+  }).join('')}${row.length === 0 ? `<div class="shelf-empty">조건에 맞는 책이 없어요</div>` : ''}</div>`).join('')}</div>
+  <p class="small muted center shelf-legend" style="margin-top:10px">책 위 리본 색: <span style="color:#5E9A45">●</span> 읽는 중 <span style="color:#E07D97">●</span> 읽고 싶은 <span style="color:#E5B62E">●</span> 다 읽음 <span style="color:#B3A898">●</span> 중단</p>`;
+}
+
+/* ----- 책 상세 ----- */
+VIEWS.book = (id) => {
+  const b = getBook(id);
+  if (!b) return `<button class="back" data-act="goBack">${ICON.back}뒤로</button><div class="card empty">${springSVG()}<p>책을 찾을 수 없어요.</p><a class="btn" href="#/shelf">책장으로</a></div>`;
+  const quotes = S.quotes.filter((q) => q.bookId === id).sort((a, c) => (+a.page || 9e9) - (+c.page || 9e9) || a.createdAt - c.createdAt);
+  return `
+  <button class="back" data-act="goBack">${ICON.back}뒤로</button>
+  <div class="detail-hero">
+    <svg class="blob" viewBox="0 0 200 200" aria-hidden="true"><circle cx="100" cy="100" r="80" fill="${palette(b.title)[0]}" filter="url(#wash)"/></svg>
+    ${coverHTML(b)}
+    <div style="min-width:0">
+      <h1>${esc(b.title)}</h1>
+      <div class="meta">${esc((b.authors || []).join(', '))}</div>
+      <div class="meta small">${esc([b.publisher, b.pages ? `${b.pages}쪽` : ''].filter(Boolean).join(' · '))}</div>
+      <div class="tags">${b.genre ? `<span class="tag genre">${esc(b.genre)}</span>` : ''}${(b.tags || []).map((t) => `<span class="tag">#${esc(t)}</span>`).join('')}</div>
+    </div>
+  </div>
+  <div class="status-picker">${STATUS_KEYS.map((k) => `<button class="${k}${b.status === k ? ' on' : ''}" data-act="setStatus" data-st="${k}">${STATUS[k].short}</button>`).join('')}</div>
+
+  ${b.status !== 'want' ? `<section class="sec"><div class="card">${progressHTML(b)}
+    ${b.status !== 'done' ? `<button class="btn sm block" style="margin-top:10px" data-act="openProgress" data-id="${b.id}">${ICON.pencil}쪽수 기록</button>` : ''}
+    <div class="two" style="margin-top:14px">
+      <div class="field" style="margin:0"><label for="f-start">시작한 날</label><input class="inp" id="f-start" type="date" data-bf="startDate" value="${esc(b.startDate || '')}"></div>
+      <div class="field" style="margin:0"><label for="f-end">다 읽은 날</label><input class="inp" id="f-end" type="date" data-bf="endDate" value="${esc(b.endDate || '')}"></div>
+    </div></div></section>` : ''}
+
+  <section class="sec">
+    <div class="sec-h"><h2>${SEC.star}나의 서평</h2><span class="saved" id="savedMark">저장됨 ✓</span></div>
+    <div class="card">
+      <div class="center" id="rateBox" style="margin-bottom:12px">${starsHTML(b.rating || 0, true)}<div class="small muted" style="margin-top:2px">${b.rating ? `${b.rating}점` : '별을 눌러 평가해 주세요 (반 별도 돼요)'}</div></div>
+      <div class="field"><label for="f-one">한 줄 평</label><input class="inp hand" id="f-one" data-bf="oneLine" maxlength="80" placeholder="예) 여름밤에 다시 읽고 싶은 책" value="${esc(b.oneLine || '')}"></div>
+      <div class="field" style="margin:0"><label for="f-review">서평</label><textarea class="inp read" id="f-review" data-bf="review" placeholder="읽으며 느낀 점, 기억에 남는 장면을 자유롭게 적어 보세요.">${esc(b.review || '')}</textarea></div>
+    </div>
+  </section>
+
+  <section class="sec">
+    <div class="sec-h"><h2>${SEC.flower}마음에 든 문장</h2><button class="more" data-act="openQuote" data-book="${b.id}">+ 문장 추가</button></div>
+    ${quotes.length ? quotes.map(quoteItemHTML).join('') : `<div class="card center muted small">밑줄 긋고 싶은 문장을 쪽수와 함께 남겨 보세요.<br><button class="btn sm pink" style="margin-top:10px" data-act="openQuote" data-book="${b.id}">${ICON.plus}첫 문장 남기기</button></div>`}
+  </section>
+
+  <section class="sec">
+    <div class="card">
+      <div class="field"><label for="f-genre">장르</label><select class="inp" id="f-genre" data-bf="genre"><option value="">선택 안 함</option>${genreOptions(b.genre)}</select></div>
+      <div class="field" style="margin:0"><label for="f-tags">태그</label><input class="inp" id="f-tags" data-bf="tags" placeholder="예) 여름에읽기, 추천받은책" value="${esc((b.tags || []).join(', '))}"><div class="hint">쉼표나 띄어쓰기로 여러 개를 나눠 적어요.</div></div>
+    </div>
+  </section>
+
+  <div class="btn-row" style="margin-top:8px">
+    <button class="btn pink" data-act="openCard" data-book="${b.id}">${ICON.card}서평 카드 만들기</button>
+  </div>
+  <div class="btn-row" style="margin-top:10px">
+    <button class="btn ghost" data-act="editBook" data-id="${b.id}">${ICON.pencil}책 정보 수정</button>
+    <button class="btn danger" data-act="deleteBook" data-id="${b.id}">${ICON.trash}삭제</button>
+  </div>
+  <p class="small muted center" style="margin-top:16px">${b.isbn ? `ISBN ${esc(b.isbn)} · ` : ''}${fmtDate(isoDate(b.createdAt))} 책장에 꽂음</p>`;
+};
+function genreOptions(sel) {
+  const list = [...S.settings.genres];
+  if (sel && !list.includes(sel)) list.push(sel);
+  return list.map((g) => `<option${g === sel ? ' selected' : ''}>${esc(g)}</option>`).join('');
+}
+function quoteItemHTML(q, showBook = false) {
+  const b = getBook(q.bookId);
+  return `<div class="mini-quote"><div class="qt">${esc(q.text)}</div>
+    ${q.note ? `<div class="note">— ${esc(q.note)}</div>` : ''}
+    <div class="qm2"><span>${showBook && b ? `<a href="#/book/${b.id}"><b>${esc(b.title)}</b></a>` : ''}${q.page ? `${showBook && b ? ' · ' : ''}${esc(q.page)}쪽` : ''}</span>
+      <span class="icon-btns">
+        <button data-act="openCard" data-quote="${q.id}" aria-label="문장 카드 만들기">${ICON.card}</button>
+        <button data-act="openQuote" data-quote="${q.id}" aria-label="수정">${ICON.pencil}</button>
+        <button data-act="deleteQuote" data-quote="${q.id}" aria-label="삭제">${ICON.trash}</button>
+      </span></div></div>`;
+}
+
+/* ----- 통계 ----- */
+VIEWS.stats = () => {
+  const y = S.statsYear;
+  const done = S.books.filter((b) => (finishedDate(b) || '').startsWith(String(y)));
+  const goal = +S.settings.goals[y] || 0;
+  const pages = done.reduce((s, b) => s + (+b.pages || 0), 0);
+  const rated = done.filter((b) => b.rating);
+  const avg = rated.length ? (rated.reduce((s, b) => s + b.rating, 0) / rated.length).toFixed(1) : '-';
+  const months = Array(12).fill(0);
+  done.forEach((b) => { const m = +finishedDate(b).slice(5, 7); if (m) months[m - 1]++; });
+  const thisYear = new Date().getFullYear();
+  return `
+  <header class="top"><div><h1 class="page-title">독서 통계</h1><p class="page-sub">한 권 한 권이 봄을 키워요</p></div></header>
+  <div class="year-sel"><button data-act="year" data-d="-1" aria-label="이전 해">‹</button>${y}년<button data-act="year" data-d="1" aria-label="다음 해"${y >= thisYear ? ' disabled style="opacity:.3"' : ''}>›</button></div>
+  <div class="card center washed" style="--wash:rgba(244,163,182,.25)">
+    <div class="big-sprout">${sproutSVG(goalStage(done.length, goal))}</div>
+    ${goal ? `<div class="goal-card" style="display:block"><div class="num">${done.length}<small> / ${goal}권</small></div></div>
+      <div class="progress pink" style="max-width:300px;margin:8px auto"><i style="width:${Math.min(100, Math.round((done.length / goal) * 100))}%"></i></div>
+      <p class="small muted" style="margin:4px 0 10px">${goalMessage(done.length, goal)}</p>`
+      : `<div class="goal-card" style="display:block"><div class="num">${done.length}<small>권</small></div></div><p class="small muted">${y}년 목표를 정하면 새싹이 자라요.</p>`}
+    <button class="btn sm ghost" data-act="openGoal">${goal ? '목표 바꾸기' : '목표 정하기'}</button>
+  </div>
+  <div class="stat-boxes sec">
+    <div class="stat-box"><div class="v">${done.length}</div><div class="l">다 읽은 책</div></div>
+    <div class="stat-box"><div class="v">${pages.toLocaleString()}</div><div class="l">읽은 쪽수</div></div>
+    <div class="stat-box"><div class="v">${avg}</div><div class="l">평균 별점</div></div>
+  </div>
+  <section class="sec"><div class="sec-h"><h2>${SEC.calendar}월별 완독</h2></div>
+    <div class="card chart">${monthChart(months, y === thisYear ? new Date().getMonth() : -1)}</div></section>
+  ${done.length ? `<section class="sec"><div class="sec-h"><h2>${SEC.ribbon}${y}년에 다 읽은 책</h2></div>
+    <div class="grid">${done.sort((a, b) => finishedDate(b).localeCompare(finishedDate(a))).map((b) => `<a class="grid-item" href="#/book/${b.id}">${coverHTML(b)}<div class="t">${esc(b.title)}</div>${b.rating ? starsHTML(b.rating, false, 12) : ''}</a>`).join('')}</div></section>` : ''}`;
+};
+function monthChart(m, cur) {
+  const W = 340, H = 170, base = 140, top = 22, max = Math.max(3, ...m);
+  const bw = 18, gap = (W - 20 - bw * 12) / 11;
+  let bars = '';
+  m.forEach((v, i) => {
+    const x = 10 + i * (bw + gap);
+    const h = v ? Math.max(8, ((base - top) * v) / max) : 0;
+    const col = i === cur ? '#F4A3B6' : '#8CC56B';
+    bars += `<rect x="${x}" y="${base - 4}" width="${bw}" height="4" rx="2" fill="#EADFCB"/>`;
+    if (v) bars += `<rect class="bar${i === cur ? ' cur' : ''}" x="${x}" y="${base - h}" width="${bw}" height="${h}" rx="${isStore() ? 3 : 7}" fill="${col}" stroke="${INK}" stroke-width="1.6" filter="url(#wobble)"/>
+      <text x="${x + bw / 2}" y="${base - h - 6}" text-anchor="middle" font-family="${isStore() ? 'Gowun Batang, serif' : 'Jua, sans-serif'}" font-weight="${isStore() ? 700 : 400}" font-size="15" fill="${INK}">${v}</text>`;
+    bars += `<text x="${x + bw / 2}" y="${base + 20}" text-anchor="middle" font-size="11" fill="${i === cur ? '#E07D97' : '#8A7B6C'}" font-weight="${i === cur ? 700 : 400}">${i + 1}월</text>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="월별 완독 권수">${bars}</svg>`;
+}
+
+/* ----- 문장 모음 ----- */
+VIEWS.quotes = () => `
+  <header class="top"><div><h1 class="page-title">마음에 든 문장</h1><p class="page-sub">${S.quotes.length}개의 문장이 모여 있어요</p></div></header>
+  <label class="search">${ICON.search}<input id="quoteQ" type="search" placeholder="문장이나 책 제목으로 찾기" value="${esc(S.quoteQ)}" autocomplete="off"></label>
+  <div id="quoteList" style="margin-top:14px"></div>`;
+function renderQuoteList() {
+  const el = $('#quoteList');
+  if (!el) return;
+  if (!S.quotes.length) {
+    el.innerHTML = `<div class="card empty">${springSVG()}<p>책을 읽다 밑줄 긋고 싶은 문장이 있으면<br>여기에 모아 두세요.</p>
+      <p class="small" style="margin-top:-6px">팁: 아이폰 카메라로 책 페이지를 비추고 <b>텍스트 인식</b> 버튼을 누르면 문장을 복사해서 붙여 넣을 수 있어요.</p>
+      <button class="btn pink" data-act="openQuote">${ICON.plus}문장 남기기</button></div>`;
+    return;
+  }
+  const q = S.quoteQ.trim().toLowerCase();
+  const list = [...S.quotes].sort((a, b) => b.createdAt - a.createdAt).filter((x) => {
+    if (!q) return true;
+    const b = getBook(x.bookId);
+    return [x.text, x.note, b && b.title, b && (b.authors || []).join(' ')].join(' ').toLowerCase().includes(q);
+  });
+  el.innerHTML = list.length ? list.map((x) => quoteItemHTML(x, true)).join('') : `<p class="center muted">찾는 문장이 없어요.</p>`;
+}
+
+/* ----- 설정 ----- */
+VIEWS.settings = () => {
+  const st = S.settings;
+  const y = new Date().getFullYear();
+  return `
+  <header class="top"><div><h1 class="page-title">설정</h1><p class="page-sub">책봄을 내 손에 맞게</p></div></header>
+
+  <section class="sec"><div class="sec-h"><h2>${SEC.flower}디자인</h2></div>
+    <div class="theme-pick">
+      <button class="theme-opt${st.theme === 'store' ? ' on' : ''}" data-act="setTheme" data-t="store" aria-pressed="${st.theme === 'store'}">
+        <span class="sw" style="background:linear-gradient(90deg,#FFFFFF 0 58%,#1F4D3A 58% 72%,#7A2E2E 72% 84%,#B08A4A 84%)"></span>
+        <b>깔끔한 서점</b><span class="small muted">명조 제목, 차분한 서점 초록</span></button>
+      <button class="theme-opt${st.theme === 'spring' ? ' on' : ''}" data-act="setTheme" data-t="spring" aria-pressed="${st.theme === 'spring'}">
+        <span class="sw" style="background:radial-gradient(circle at 25% 35%,#F4A3B6 0 14%,transparent 15%),radial-gradient(circle at 70% 60%,#FFD455 0 12%,transparent 13%),linear-gradient(135deg,#FDE3EA,#FFF8EC 50%,#E3F2D3)"></span>
+        <b>봄 들판</b><span class="small muted">수채화 일러스트, 둥근 서체</span></button>
+    </div></section>
+
+  <section class="sec"><div class="sec-h"><h2>${SEC.key}카카오 책 검색</h2></div>
+    <div class="card">
+      <div class="field" style="margin-bottom:10px"><label for="s-key">REST API 키</label>
+        <input class="inp" id="s-key" data-set="kakaoKey" placeholder="32자리 키를 붙여 넣어 주세요" value="${esc(st.kakaoKey)}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <button class="btn sm" data-act="testKey">연결 확인하기</button>
+      <span class="small muted" style="margin-left:6px">${st.kakaoKey ? '키가 저장되어 있어요' : '아직 키가 없어요'}</span>
+      <details class="help"><summary>키 받는 방법 (무료)</summary>
+        <ol class="steps">
+          <li><b>developers.kakao.com</b>에 카카오 계정으로 로그인해요.</li>
+          <li>위쪽 <b>내 애플리케이션</b> → <b>애플리케이션 추가하기</b>를 눌러요. 앱 이름은 "책봄"처럼 아무거나 괜찮아요.</li>
+          <li>만든 앱을 열고 <b>앱 키</b> 메뉴에서 <b>REST API 키</b>를 복사해요.</li>
+          <li>위 칸에 붙여 넣고 <b>연결 확인하기</b>를 눌러요.</li>
+        </ol>
+        <p class="small muted">키는 이 기기에만 저장되고, 책을 검색할 때 카카오에만 보내져요.</p>
+      </details>
+    </div></section>
+
+  <section class="sec"><div class="sec-h"><h2>${SEC.sprout}독서 목표</h2></div>
+    <div class="card"><div class="set-row"><span>${y}년 목표</span>
+      <span class="inline" style="align-items:center"><input class="inp" style="width:90px;text-align:center" type="number" inputmode="numeric" min="0" max="999" data-goal="${y}" value="${st.goals[y] || ''}" placeholder="0">권</span></div></div></section>
+
+  <section class="sec"><div class="sec-h"><h2>${SEC.tag}장르 목록</h2></div>
+    <div class="card">
+      <div class="genre-edit">${st.genres.map((g, i) => `<span class="tag genre">${esc(g)}<button data-act="delGenre" data-i="${i}" aria-label="${esc(g)} 지우기">×</button></span>`).join('')}</div>
+      <form class="inline" data-form="addGenre"><input class="inp" id="newGenre" placeholder="새 장르 이름" maxlength="12"><button class="btn sm" type="submit">추가</button></form>
+    </div></section>
+
+  <section class="sec"><div class="sec-h"><h2>${SEC.box}백업</h2></div>
+    <div class="card">
+      <p class="small muted" style="margin-top:0">기록은 이 기기 안에만 있어요. 가끔 백업 파일을 만들어 <b>iCloud Drive</b>나 메일에 보관해 두세요. 표지 사진과 문장, 카카오 키도 함께 담겨요.</p>
+      <div class="set-row"><span>마지막 백업</span><b>${st.lastBackupAt ? fmtDate(isoDate(st.lastBackupAt)) : '아직 없음'}</b></div>
+      <div class="btn-row" style="margin-top:10px">
+        <button class="btn sun" data-act="exportBackup">${ICON.share}백업 만들기</button>
+        <button class="btn ghost" data-act="importBackup">가져오기</button>
+      </div>
+    </div></section>
+
+  <section class="sec"><div class="sec-h"><h2>${SEC.phone}홈 화면에 추가하기</h2></div>
+    <div class="card small">
+      ${isStandalone() ? '<p style="margin:0">홈 화면 앱으로 쓰고 계세요.</p>' : `<ol class="steps" style="margin-top:0">
+        <li>아이폰 <b>Safari</b>에서 책봄 주소를 열어요.</li>
+        <li>아래쪽 <b>공유 버튼</b>(네모에서 화살표가 올라간 모양)을 눌러요.</li>
+        <li><b>홈 화면에 추가</b>를 누르면 앱 아이콘이 생겨요.</li></ol>
+        <p class="muted" style="margin-bottom:0">홈 화면 앱으로 쓰면 오랫동안 열지 않아도 기록이 지워지지 않아요.</p>`}
+    </div></section>
+
+  <section class="sec"><div class="card">
+    <div class="set-row"><span>책 ${S.books.length}권 · 문장 ${S.quotes.length}개</span><button class="btn sm danger" data-act="resetAll">모든 기록 지우기</button></div>
+  </div></section>
+  <p class="center small muted">책봄 v5 · 봄처럼 한 페이지씩</p>`;
+};
+
+/* =========================================================
+   라우팅·렌더
+   ========================================================= */
+function route() {
+  const h = location.hash || '#/home';
+  const [view, id] = h.replace(/^#\/?/, '').split('/');
+  return { h, view: VIEWS[view] ? view : 'home', id };
+}
+function render() {
+  const { h, view, id } = route();
+  const main = $('#main');
+  main.innerHTML = VIEWS[view](id);
+  main.dataset.view = view;
+  $$('.tabbar a').forEach((a) => a.classList.toggle('on', a.dataset.tab === (view === 'book' ? 'shelf' : view)));
+  $('#fab').hidden = !['home', 'shelf', 'quotes'].includes(view);
+  $('#fab').dataset.act = view === 'quotes' ? 'openQuote' : 'openAdd';
+  $('#fab').setAttribute('aria-label', view === 'quotes' ? '문장 추가하기' : '책 추가하기');
+  if (view === 'shelf') renderShelfList();
+  if (view === 'quotes') renderQuoteList();
+  if (h !== S.lastRoute) { window.scrollTo(0, 0); S.lastRoute = h; }
+}
+
+/* =========================================================
+   시트·토스트
+   ========================================================= */
+function openSheet(html, onClose = null) {
+  if (S.sheetClose) { const f = S.sheetClose; S.sheetClose = null; f(); }
+  $('#sheet').innerHTML = html;
+  $('#sheetWrap').hidden = false;
+  document.body.style.overflow = 'hidden';
+  S.sheetClose = onClose;
+  $('#sheet').scrollTop = 0;
+}
+function closeSheet() {
+  $('#sheetWrap').hidden = true;
+  $('#sheet').innerHTML = '';
+  document.body.style.overflow = '';
+  if (S.sheetClose) { const f = S.sheetClose; S.sheetClose = null; f(); }
+}
+let toastT;
+function toast(msg, ms = 2400) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => t.classList.remove('show'), ms);
+}
+function flashSaved() {
+  const m = $('#savedMark');
+  if (!m) return;
+  m.classList.add('show');
+  clearTimeout(m._t);
+  m._t = setTimeout(() => m.classList.remove('show'), 1400);
+}
+
+/* =========================================================
+   카카오 책 검색
+   ========================================================= */
+async function kakaoSearch(query, target) {
+  const key = (S.settings.kakaoKey || '').trim();
+  if (!key) throw new Error('NOKEY');
+  const u = new URL('https://dapi.kakao.com/v3/search/book');
+  u.searchParams.set('query', query);
+  u.searchParams.set('size', '20');
+  if (target) u.searchParams.set('target', target);
+  let r;
+  try { r = await fetch(u, { headers: { Authorization: 'KakaoAK ' + key } }); } catch { throw new Error('NET'); }
+  if (r.status === 401 || r.status === 403) throw new Error('BADKEY');
+  if (!r.ok) throw new Error('HTTP' + r.status);
+  const j = await r.json();
+  return (j.documents || []).map((d) => ({
+    title: d.title || '', authors: d.authors || [], publisher: d.publisher || '',
+    isbn: pickIsbn(d.isbn), cover: d.thumbnail || '', translators: d.translators || [],
+  }));
+}
+function pickIsbn(s) { const parts = String(s || '').split(/\s+/).filter(Boolean); return parts.find((p) => p.length === 13) || parts[0] || ''; }
+function kakaoErrMsg(e) {
+  return { NOKEY: '설정에서 카카오 API 키를 먼저 넣어 주세요.', BADKEY: '카카오 키가 맞지 않아요. 설정에서 다시 확인해 주세요.', NET: '인터넷 연결을 확인해 주세요.' }[e.message] || '검색 중 문제가 생겼어요. 잠시 후 다시 해 주세요.';
+}
+
+/* =========================================================
+   책 추가 흐름
+   ========================================================= */
+function openAdd() {
+  const noKey = !S.settings.kakaoKey;
+  openSheet(`${sheetHead('책 추가하기')}
+    ${noKey ? `<div class="banner" style="margin-bottom:12px"><div class="bi">${SEC.key}</div><div class="bt"><b>검색하려면 카카오 키가 필요해요</b><a class="link" href="#/settings" data-act="closeSheet">설정에서 키 넣기</a> · 지금은 직접 입력할 수 있어요.</div></div>` : ''}
+    <form data-form="search"><label class="search">${ICON.search}<input id="addQ" type="search" placeholder="책 제목이나 저자" autocomplete="off" enterkeyhint="search"></label></form>
+    <div class="add-actions">
+      <button class="btn" data-act="openScan">${ICON.barcode}바코드 찍기</button>
+      <button class="btn ghost" data-act="manualAdd">${ICON.pencil}직접 입력</button>
+    </div>
+    <div class="results" id="results"></div>`);
+  if (!noKey) setTimeout(() => $('#addQ')?.focus(), 250);
+}
+async function doSearch(q) {
+  const box = $('#results');
+  if (!q.trim() || !box) return;
+  box.innerHTML = `<p class="center muted">찾고 있어요…</p>`;
+  try {
+    const res = await kakaoSearch(q.trim());
+    S.lastResults = res;
+    box.innerHTML = res.length ? res.map((r, i) => {
+      const have = S.books.some((b) => r.isbn && b.isbn === r.isbn);
+      return `<button class="result" data-act="pickResult" data-i="${i}">${coverHTML(r)}<div style="min-width:0"><div class="t">${esc(r.title)}</div>
+        <div class="a">${esc(r.authors.join(', '))}${r.publisher ? ` · ${esc(r.publisher)}` : ''}</div>${have ? '<div class="have">✓ 이미 책장에 있어요</div>' : ''}</div></button>`;
+    }).join('') : `<p class="center muted">검색 결과가 없어요. 다른 낱말로 찾거나 직접 입력해 주세요.</p>`;
+  } catch (e) {
+    box.innerHTML = `<p class="center muted">${esc(kakaoErrMsg(e))}</p>`;
+  }
+}
+
+/* ----- 바코드 ----- */
+let scanner = null;
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    if (window.ZXing) return res();
+    const s = document.createElement('script');
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error('script'));
+    document.head.appendChild(s);
+  });
+}
+function stopScan() {
+  try { scanner && scanner.reset(); } catch { /* 무시 */ }
+  scanner = null;
+}
+async function openScan() {
+  openSheet(`${sheetHead('바코드 찍기')}
+    <div class="scan-box"><video id="scanVideo" playsinline muted autoplay></video><div class="frame"></div><div class="laser"></div></div>
+    <p class="scan-msg" id="scanMsg">카메라를 준비하고 있어요…</p>
+    <div class="btn-row"><button class="btn ghost" data-act="openAdd">제목으로 찾기</button><button class="btn ghost" data-act="manualIsbn">번호 직접 입력</button></div>`, stopScan);
+  const msg = (t) => { const m = $('#scanMsg'); if (m) m.innerHTML = t; };
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('NOCAM');
+    await loadScript(ZXING_URL);
+    if (!$('#scanVideo')) return;
+    const hints = new Map();
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13]);
+    hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+    scanner = new ZXing.BrowserMultiFormatReader(hints, 250);
+    let done = false;
+    await scanner.decodeFromConstraints(
+      { audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } } },
+      $('#scanVideo'),
+      (result) => {
+        if (!result || done) return;
+        const code = result.getText();
+        if (/^97[89]\d{10}$/.test(code)) { done = true; navigator.vibrate?.(60); stopScan(); onIsbn(code); }
+        else msg('책 바코드(978·979로 시작)가 아니에요. 다시 비춰 주세요.');
+      });
+    msg('책 뒷면의 <b>바코드</b>를 네모 안에 맞춰 주세요');
+  } catch (e) {
+    console.warn(e);
+    msg(e.message === 'script' ? '스캐너를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.'
+      : '카메라를 쓸 수 없어요. 카메라 권한을 허용했는지 확인해 주세요.<br><span class="small">(설정 → Safari → 카메라 → 허용)</span>');
+  }
+}
+function manualIsbn() {
+  openSheet(`${sheetHead('ISBN 번호 입력')}
+    <form data-form="isbn"><div class="field"><label for="isbnIn">책 뒷면 바코드 아래 13자리 번호</label>
+    <input class="inp" id="isbnIn" inputmode="numeric" placeholder="9788936434120" maxlength="17"></div>
+    <button class="btn block" type="submit">찾기</button></form>`);
+  setTimeout(() => $('#isbnIn')?.focus(), 250);
+}
+async function onIsbn(code) {
+  code = code.replace(/[^0-9Xx]/g, '');
+  const have = S.books.find((b) => b.isbn === code);
+  if (have) { closeSheet(); toast('이미 책장에 있는 책이에요 📚'); location.hash = '#/book/' + have.id; return; }
+  if (!S.settings.kakaoKey) { toast('카카오 키가 없어 직접 입력으로 넘어가요'); openBookForm({ isbn: code }); return; }
+  openSheet(`${sheetHead('책을 찾고 있어요')}<p class="center muted">ISBN ${esc(code)}</p>`);
+  try {
+    const res = await kakaoSearch(code, 'isbn');
+    if (res.length) openBookForm({ ...res[0], isbn: res[0].isbn || code });
+    else { toast('검색 결과가 없어 직접 입력해 주세요'); openBookForm({ isbn: code }); }
+  } catch (e) { toast(kakaoErrMsg(e)); openBookForm({ isbn: code }); }
+}
+
+/* ----- 책 정보 입력 폼 ----- */
+function openBookForm(pre = {}, editId = null) {
+  const b = editId ? getBook(editId) : null;
+  S.form = {
+    editId, cover: (b ? b.cover : pre.cover) || '',
+    status: (b ? b.status : pre.status) || 'want',
+  };
+  const v = b || pre;
+  openSheet(`${sheetHead(editId ? '책 정보 수정' : '책장에 꽂기')}
+    <form data-form="book">
+      <div class="cover-edit"><div id="formCover">${coverHTML({ ...v, cover: S.form.cover })}</div>
+        <div><button type="button" class="btn sm ghost" data-act="pickCover">${ICON.camera}표지 사진</button>
+        ${S.form.cover ? `<button type="button" class="btn sm ghost" style="margin-top:6px" data-act="clearCover">표지 지우기</button>` : ''}
+        <p class="small muted" style="margin:6px 0 0">사진을 찍거나 앨범에서 골라요.</p></div></div>
+      <div class="field"><label for="bf-title">제목 *</label><input class="inp" id="bf-title" required value="${esc(v.title || '')}"></div>
+      <div class="field"><label for="bf-auth">저자</label><input class="inp" id="bf-auth" placeholder="여러 명이면 쉼표로" value="${esc((v.authors || []).join(', '))}"></div>
+      <div class="field"><label for="bf-pub">출판사</label><input class="inp" id="bf-pub" value="${esc(v.publisher || '')}"></div>
+      <div class="two">
+        <div class="field"><label for="bf-pages">전체 쪽수</label><input class="inp" id="bf-pages" type="number" inputmode="numeric" min="0" value="${esc(v.pages || '')}" placeholder="예) 320"></div>
+        <div class="field"><label for="bf-isbn">ISBN</label><input class="inp" id="bf-isbn" inputmode="numeric" value="${esc(v.isbn || '')}"></div>
+      </div>
+      ${!editId ? `<p class="hint small muted" style="margin:-6px 2px 14px">카카오 검색에는 쪽수가 없어요. 책 마지막 장의 쪽 번호를 적으면 진행률을 보여 드려요.</p>` : ''}
+      <div class="field"><span class="lab">상태</span><div class="status-picker" id="formStatus">${STATUS_KEYS.map((k) => `<button type="button" class="${k}${S.form.status === k ? ' on' : ''}" data-act="formStatus" data-st="${k}">${STATUS[k].short}</button>`).join('')}</div></div>
+      <div class="two">
+        <div class="field"><label for="bf-genre">장르</label><select class="inp" id="bf-genre"><option value="">선택 안 함</option>${genreOptions(v.genre || '')}</select></div>
+        <div class="field"><label for="bf-tags">태그</label><input class="inp" id="bf-tags" placeholder="쉼표로 구분" value="${esc((v.tags || []).join(', '))}"></div>
+      </div>
+      <button class="btn pink block" type="submit">${editId ? '저장하기' : '책장에 꽂기'}</button>
+    </form>`);
+}
+const parseTags = (s) => [...new Set(String(s || '').split(/[,#\s]+/).map((t) => t.trim()).filter(Boolean))].slice(0, 20);
+const parseAuthors = (s) => String(s || '').split(',').map((t) => t.trim()).filter(Boolean);
+
+function applyStatus(b, st) {
+  const prev = b.status;
+  b.status = st;
+  if (st === 'reading' && !b.startDate) b.startDate = today();
+  if (st === 'done') {
+    if (!b.endDate) b.endDate = today();
+    if (+b.pages) b.currentPage = +b.pages;
+  }
+  return prev !== st && st === 'done';
+}
+async function submitBookForm() {
+  const title = $('#bf-title').value.trim();
+  if (!title) { toast('제목을 적어 주세요'); $('#bf-title').focus(); return; }
+  const f = S.form;
+  const isNew = !f.editId;
+  const b = isNew ? { id: uid(), createdAt: Date.now(), status: 'want', startDate: '', endDate: '', currentPage: 0, rating: 0, oneLine: '', review: '' } : { ...getBook(f.editId) };
+  Object.assign(b, {
+    title, authors: parseAuthors($('#bf-auth').value), publisher: $('#bf-pub').value.trim(),
+    pages: +$('#bf-pages').value || 0, isbn: $('#bf-isbn').value.replace(/[^0-9Xx]/g, ''),
+    genre: $('#bf-genre').value, tags: parseTags($('#bf-tags').value), cover: f.cover,
+  });
+  const finished = applyStatus(b, f.status);
+  await saveBook(b);
+  closeSheet();
+  toast(finished ? '완독을 축하해요! 🌸' : isNew ? '책장에 꽂았어요 🌱' : '저장했어요');
+  if (isNew && b.cover && !b.cover.startsWith('data:')) cacheCover(b.id, b.cover);
+  if (location.hash === '#/book/' + b.id) render(); else location.hash = '#/book/' + b.id;
+}
+// 검색 표지를 기기에 저장(가능할 때만): 오프라인·카드 만들기용
+async function cacheCover(id, url) {
+  const tries = [url.replace(/\/R\d+x\d+(\.q\d+)?\//, '/R300x430.q85/'), url];
+  for (const u of tries) {
+    try {
+      const r = await fetch(u, { mode: 'cors' });
+      if (!r.ok) continue;
+      const blob = await r.blob();
+      if (!blob.type.startsWith('image/')) continue;
+      const data = await resizeImage(blob, 420);
+      const b = getBook(id);
+      if (b && b.cover === url) { b.cover = data; await saveBook(b); }
+      return;
+    } catch { /* 이 서버가 허용하지 않으면 주소 그대로 둠 */ }
+  }
+}
+function resizeImage(blob, maxW = 420) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(1, maxW / img.naturalWidth);
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', 0.82));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('img')); };
+    img.src = url;
+  });
+}
+
+/* ----- 진행 기록 ----- */
+function openProgress(id) {
+  const b = getBook(id);
+  if (!b) return;
+  openSheet(`${sheetHead('오늘은 어디까지?')}
+    <p class="muted" style="margin-top:-4px">${esc(b.title)}</p>
+    <form data-form="progress" data-id="${b.id}">
+      <div class="two">
+        <div class="field"><label for="pg-cur">지금 읽은 쪽</label><input class="inp" id="pg-cur" type="number" inputmode="numeric" min="0" value="${+b.currentPage || ''}" placeholder="0" style="font-size:22px;text-align:center"></div>
+        <div class="field"><label for="pg-total">전체 쪽수</label><input class="inp" id="pg-total" type="number" inputmode="numeric" min="0" value="${+b.pages || ''}" placeholder="예) 320" style="font-size:22px;text-align:center"></div>
+      </div>
+      <div class="btn-row" style="margin-bottom:12px">${[10, 20, 50].map((n) => `<button type="button" class="btn sm ghost" data-act="addPages" data-n="${n}">+${n}쪽</button>`).join('')}</div>
+      <button class="btn block" type="submit">기록하기</button>
+      <button class="btn sun block" type="button" style="margin-top:10px" data-act="finishBook" data-id="${b.id}">다 읽었어요</button>
+    </form>`);
+  setTimeout(() => $('#pg-cur')?.select(), 250);
+}
+async function submitProgress(id) {
+  const b = getBook(id);
+  if (!b) return;
+  const total = +$('#pg-total').value || 0;
+  let cur = +$('#pg-cur').value || 0;
+  if (total) cur = clamp(cur, 0, total);
+  b.pages = total; b.currentPage = cur;
+  let finished = false;
+  if (b.status === 'want' || b.status === 'stopped') applyStatus(b, 'reading');
+  if (total && cur >= total) finished = applyStatus(b, 'done');
+  await saveBook(b);
+  closeSheet();
+  toast(finished ? '마지막 쪽까지! 완독을 축하해요 🌸' : '오늘의 독서를 기록했어요 🌱');
+  render();
+}
+
+/* ----- 문장 ----- */
+function openQuote({ bookId, quoteId } = {}) {
+  const q = quoteId ? S.quotes.find((x) => x.id === quoteId) : null;
+  bookId = q ? q.bookId : bookId;
+  if (!S.books.length) { toast('먼저 책을 책장에 추가해 주세요'); return; }
+  const books = [...S.books].sort((a, b) => (a.status === 'reading' ? -1 : 0) - (b.status === 'reading' ? -1 : 0) || b.updatedAt - a.updatedAt);
+  openSheet(`${sheetHead(q ? '문장 고치기' : '마음에 든 문장')}
+    <form data-form="quote" data-quote="${q ? q.id : ''}">
+      <div class="field"><label for="q-book">어느 책?</label><select class="inp" id="q-book">${books.map((b) => `<option value="${b.id}"${b.id === bookId ? ' selected' : ''}>${esc(b.title)}</option>`).join('')}</select></div>
+      <div class="field"><label for="q-text">문장 *</label><textarea class="inp hand" id="q-text" required placeholder="밑줄 긋고 싶은 문장을 적어 주세요">${esc(q ? q.text : '')}</textarea>
+        <div class="hint">팁: 아이폰 카메라로 책을 비추고 오른쪽 아래 <b>텍스트 인식</b> 버튼을 누르면, 글자를 골라 복사해서 여기에 붙여 넣을 수 있어요.</div></div>
+      <div class="two">
+        <div class="field"><label for="q-page">쪽</label><input class="inp" id="q-page" type="number" inputmode="numeric" min="0" value="${esc(q ? q.page : '')}" placeholder="예) 87"></div>
+        <div></div>
+      </div>
+      <div class="field"><label for="q-note">나의 생각 (선택)</label><input class="inp" id="q-note" value="${esc(q ? q.note : '')}" placeholder="이 문장이 와닿은 이유"></div>
+      <button class="btn pink block" type="submit">문장 저장하기</button>
+    </form>`);
+  if (!q) setTimeout(() => $('#q-text')?.focus(), 250);
+}
+async function submitQuote(qid) {
+  const text = $('#q-text').value.trim();
+  if (!text) { toast('문장을 적어 주세요'); return; }
+  const q = qid ? { ...S.quotes.find((x) => x.id === qid) } : { id: uid(), createdAt: Date.now() };
+  Object.assign(q, { bookId: $('#q-book').value, text, page: $('#q-page').value.trim(), note: $('#q-note').value.trim() });
+  await saveQuote(q);
+  closeSheet();
+  toast(qid ? '고쳤어요' : '문장을 저장했어요 🌼');
+  render();
+}
+
+/* =========================================================
+   서평·문장 카드 (캔버스)
+   ========================================================= */
+const CARD_THEMES = {
+  store: { name: '서점', dot: '#1F4D3A', bg: '#FFFFFF', plain: true, accent: '#1F4D3A', gold: '#B08A4A' },
+  blossom: { name: '벚꽃', dot: '#F4A3B6', bg: '#FFF5F3', wash: ['#F4A3B6', '#FDE3EA', '#FFD455'], accent: '#D9708C', petals: ['#F7B8C7', '#FFFFFF', '#F4A3B6'] },
+  sprout: { name: '새싹', dot: '#9ED27F', bg: '#F7FBEF', wash: ['#9ED27F', '#E3F2D3', '#BFE2E8'], accent: '#5E9A45', petals: ['#FFFFFF', '#FFD455', '#FDE3EA'] },
+  forsythia: { name: '개나리', dot: '#FFD455', bg: '#FFFBEA', wash: ['#FFD455', '#FFF2BF', '#9ED27F'], accent: '#B98A06', petals: ['#FFD455', '#FFE58A', '#FFFFFF'] },
+};
+function openCard({ bookId, quoteId }) {
+  S.card = { bookId, quoteId, theme: S.card?.theme || (isStore() ? 'store' : 'blossom') };
+  openSheet(`${sheetHead(quoteId ? '문장 카드' : '서평 카드')}
+    <div class="chips" style="padding-top:0" id="themeChips">${Object.entries(CARD_THEMES).map(([k, t]) => `<button class="chip${S.card.theme === k ? ' on' : ''}" data-act="cardTheme" data-t="${k}"><span class="dot" style="background:${t.dot}"></span>${t.name}</button>`).join('')}</div>
+    <div class="card-preview" id="cardPreview"><div class="loading">카드를 그리고 있어요…</div></div>
+    <div class="btn-row"><button class="btn pink" data-act="shareCard">${ICON.share}공유·저장</button></div>
+    <p class="small muted center">미리보기 그림을 길게 누르면 사진 앱에 바로 저장할 수도 있어요.</p>`, () => { if (S.cardUrl) URL.revokeObjectURL(S.cardUrl); S.cardUrl = null; S.cardBlob = null; });
+  drawCurrentCard();
+}
+async function drawCurrentCard() {
+  const { bookId, quoteId, theme } = S.card;
+  const quote = quoteId ? S.quotes.find((q) => q.id === quoteId) : null;
+  const book = getBook(quote ? quote.bookId : bookId);
+  if (!book) return;
+  try {
+    const canvas = await drawCard({ book, quote, theme });
+    const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+    if (S.cardUrl) URL.revokeObjectURL(S.cardUrl);
+    S.cardBlob = blob; S.cardUrl = URL.createObjectURL(blob);
+    const p = $('#cardPreview');
+    if (p) p.innerHTML = `<img src="${S.cardUrl}" alt="책봄 카드 미리보기">`;
+  } catch (e) {
+    console.error(e);
+    const p = $('#cardPreview');
+    if (p) p.innerHTML = `<div class="loading">카드를 그리지 못했어요.</div>`;
+  }
+}
+async function shareCard() {
+  if (!S.cardBlob) return;
+  const book = getBook(S.card.quoteId ? S.quotes.find((q) => q.id === S.card.quoteId)?.bookId : S.card.bookId);
+  const name = `책봄-${(book?.title || 'card').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 30)}.png`;
+  const file = new File([S.cardBlob], name, { type: 'image/png' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  downloadBlob(S.cardBlob, name);
+}
+function downloadBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+function loadImg(src) {
+  return new Promise((res) => {
+    if (!src) return res(null);
+    const img = new Image();
+    if (!src.startsWith('data:')) img.crossOrigin = 'anonymous';
+    img.onload = () => res(img);
+    img.onerror = () => res(null);
+    img.src = src;
+  });
+}
+function hexA(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+function rrect(x, X, Y, w, h, r) {
+  x.beginPath();
+  x.moveTo(X + r, Y); x.arcTo(X + w, Y, X + w, Y + h, r); x.arcTo(X + w, Y + h, X, Y + h, r);
+  x.arcTo(X, Y + h, X, Y, r); x.arcTo(X, Y, X + w, Y, r); x.closePath();
+}
+function wrapText(x, text, maxW, maxLines = 99) {
+  const lines = [];
+  for (const para of String(text).split('\n')) {
+    let line = '';
+    for (const tok of para.split(/(\s+)/)) {
+      if (!tok) continue;
+      const test = line + tok;
+      if (x.measureText(test).width <= maxW) { line = test; continue; }
+      if (line.trim()) lines.push(line.trim());
+      line = '';
+      let piece = '';
+      for (const ch of tok.trimStart()) {
+        if (x.measureText(piece + ch).width > maxW) { lines.push(piece); piece = ch; } else piece += ch;
+      }
+      line = piece;
+    }
+    lines.push(line.trim());
+  }
+  while (lines.length > 1 && !lines[lines.length - 1]) lines.pop();
+  if (lines.length > maxLines) {
+    const cut = lines.slice(0, maxLines);
+    let last = cut[maxLines - 1];
+    while (last && x.measureText(last + '…').width > maxW) last = last.slice(0, -1);
+    cut[maxLines - 1] = last + '…';
+    return cut;
+  }
+  return lines;
+}
+function canvasFlower(x, cx, cy, r, petal, center = '#FFD455', rot = 0) {
+  x.save(); x.translate(cx, cy); x.rotate(rot);
+  x.strokeStyle = hexA('#4A3F35', 0.7); x.lineWidth = 3;
+  for (let i = 0; i < 5; i++) {
+    x.save(); x.rotate((Math.PI * 2 * i) / 5); x.beginPath();
+    x.ellipse(0, -r, r * 0.62, r * 0.85, 0, 0, Math.PI * 2);
+    x.fillStyle = petal; x.fill(); x.stroke(); x.restore();
+  }
+  x.beginPath(); x.arc(0, 0, r * 0.5, 0, Math.PI * 2); x.fillStyle = center; x.fill(); x.stroke();
+  x.restore();
+}
+function canvasLeaf(x, cx, cy, s, rot) {
+  x.save(); x.translate(cx, cy); x.rotate(rot); x.scale(s, s);
+  x.beginPath(); x.moveTo(0, 0); x.quadraticCurveTo(12, -13, 30, -4); x.quadraticCurveTo(15, 9, 0, 0);
+  x.fillStyle = '#9ED27F'; x.fill(); x.strokeStyle = hexA('#4A3F35', 0.7); x.lineWidth = 3 / s; x.stroke();
+  x.restore();
+}
+function canvasStar(x, cx, cy, r, fill) {
+  x.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 ? r * 0.48 : r;
+    const a = (Math.PI * i) / 5 - Math.PI / 2;
+    x[i ? 'lineTo' : 'moveTo'](cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+  }
+  x.closePath();
+  x.fillStyle = fill; x.fill();
+  x.strokeStyle = '#E0A91F'; x.lineWidth = 3; x.lineJoin = 'round'; x.stroke();
+}
+function genCoverCanvas(x, b, X, Y, w, h) {
+  if (isStore()) {
+    rrect(x, X, Y, w, h, 6); x.fillStyle = storeCover(b.title || ''); x.fill();
+    x.strokeStyle = 'rgba(251,248,241,.45)'; x.lineWidth = 2; x.strokeRect(X + 18, Y + 18, w - 36, h - 36);
+    x.fillStyle = '#FBF8F1'; x.textAlign = 'center'; x.font = '700 40px "Gowun Batang"';
+    wrapText(x, b.title || '', w - 70, 4).forEach((l, i) => x.fillText(l, X + w / 2, Y + 100 + i * 50));
+    x.font = '500 24px "Pretendard Variable", "Gowun Dodum"'; x.fillStyle = 'rgba(251,248,241,.85)';
+    x.fillText(wrapText(x, (b.authors || []).join(', '), w - 60, 1)[0] || '', X + w / 2, Y + h - 50);
+    return;
+  }
+  const [bg, ac] = palette(b.title || '');
+  rrect(x, X, Y, w, h, 14); x.fillStyle = bg; x.fill();
+  x.fillStyle = '#4A3F35'; x.textAlign = 'center'; x.font = '42px Jua';
+  wrapText(x, b.title || '', w - 50, 4).forEach((l, i) => x.fillText(l, X + w / 2, Y + 90 + i * 54));
+  canvasFlower(x, X + w / 2, Y + h - 110, 20, ac);
+  x.font = '26px "Gowun Dodum"'; x.fillStyle = hexA('#4A3F35', 0.75);
+  x.fillText(wrapText(x, (b.authors || []).join(', '), w - 40, 1)[0] || '', X + w / 2, Y + h - 40);
+}
+async function drawCard({ book, quote, theme }) {
+  const W = 1080, H = 1350, T = CARD_THEMES[theme] || CARD_THEMES.blossom;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  try { await Promise.all([document.fonts.load('60px Jua'), document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('36px "Gowun Dodum"')]); } catch { /* 기본 글꼴 사용 */ }
+
+  const P = !!T.plain;
+  const F = P ? { title: '700 56px "Gowun Batang"', quote: '"Gowun Batang"', brand: '700 40px "Gowun Batang"' } : { title: '58px Jua', quote: '"Gowun Batang"', brand: '44px Jua' };
+  let seed = hash(book.id + theme);
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  x.fillStyle = T.bg; x.fillRect(0, 0, W, H);
+  if (P) {
+    for (let i = 0; i < 2200; i++) { x.fillStyle = `rgba(90,80,60,${(rnd() * 0.02).toFixed(3)})`; x.fillRect(rnd() * W, rnd() * H, 2, 2); }
+    x.strokeStyle = T.accent; x.lineWidth = 4; x.strokeRect(64, 64, W - 128, H - 128);
+    x.lineWidth = 1.5; x.strokeRect(82, 82, W - 164, H - 164);
+  } else {
+  [[110, 120, 420, T.wash[0], 0.34], [1000, 300, 360, T.wash[2], 0.30], [150, 1250, 460, T.wash[1], 0.7], [980, 1200, 380, T.wash[0], 0.24]].forEach(([bx, by, r, col, a]) => {
+    for (let k = 0; k < 4; k++) {
+      const cx = bx + k * 18, cy = by - k * 12, rr = r * (1 - k * 0.13);
+      const g = x.createRadialGradient(cx, cy, 0, cx, cy, rr);
+      g.addColorStop(0, hexA(col, a)); g.addColorStop(0.7, hexA(col, a * 0.5)); g.addColorStop(1, hexA(col, 0));
+      x.fillStyle = g; x.beginPath(); x.arc(cx, cy, rr, 0, Math.PI * 2); x.fill();
+    }
+  });
+  for (let i = 0; i < 2600; i++) { x.fillStyle = `rgba(120,95,60,${(rnd() * 0.06).toFixed(3)})`; x.fillRect(rnd() * W, rnd() * H, 2, 2); }
+
+  // 꽃 장식
+  canvasLeaf(x, 120, 230, 2.4, -0.5); canvasLeaf(x, 175, 120, 2, 0.7);
+  canvasFlower(x, 130, 140, 42, T.petals[0], '#FFD455', 0.3);
+  canvasFlower(x, 235, 85, 24, T.petals[1], '#F2A779', 1);
+  canvasLeaf(x, 930, 1215, 2.4, 2.6); canvasLeaf(x, 1000, 1150, 2, -2.2);
+  canvasFlower(x, 960, 1225, 44, T.petals[2], '#FFD455', 0.8);
+  canvasFlower(x, 850, 1275, 22, T.petals[1], '#F2A779', 0.1);
+
+  // 종이 패널
+  x.save(); x.shadowColor = 'rgba(120,95,60,.16)'; x.shadowBlur = 40; x.shadowOffsetY = 12;
+  rrect(x, 90, 170, 900, 1010, 48); x.fillStyle = 'rgba(255,255,255,.82)'; x.fill(); x.restore();
+  }
+
+  x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+  if (quote) {
+    // 문장 카드
+    x.fillStyle = P ? T.gold : hexA(T.accent, 0.55); x.font = '700 200px Georgia, serif'; x.fillText('“', W / 2, 400);
+    let size = 56;
+    for (; size > 34; size -= 3) { x.font = `700 ${size}px "Gowun Batang"`; if (wrapText(x, quote.text, 760).length * size * 1.6 <= 560) break; }
+    x.font = `700 ${size}px "Gowun Batang"`;
+    const lines = wrapText(x, quote.text, 760, Math.max(1, Math.floor(560 / (size * 1.6))));
+    const lh = size * 1.6, startY = 690 - (lines.length * lh) / 2 + size * 0.75;
+    x.fillStyle = '#4A3F35'; lines.forEach((l, i) => x.fillText(l, W / 2, startY + i * lh));
+    x.strokeStyle = P ? T.accent : hexA(T.accent, 0.6); x.lineWidth = P ? 2 : 4; x.lineCap = 'round';
+    x.beginPath(); x.moveTo(W / 2 - 60, 1010); x.quadraticCurveTo(W / 2, 1000, W / 2 + 60, 1010); x.stroke();
+    x.font = '38px "Gowun Dodum"'; x.fillStyle = '#4A3F35';
+    x.fillText(wrapText(x, book.title, 760, 1)[0], W / 2, 1075);
+    x.font = '30px "Gowun Dodum"'; x.fillStyle = '#8A7B6C';
+    const sub = [(book.authors || []).join(', '), quote.page ? `${quote.page}쪽` : ''].filter(Boolean).join(' · ');
+    x.fillText(wrapText(x, sub, 760, 1)[0] || '', W / 2, 1125);
+  } else {
+    // 서평 카드
+    const cw = 300, ch = 435, cx0 = W / 2 - cw / 2, cy0 = 230;
+    const img = await loadImg(book.cover);
+    x.save(); x.shadowColor = 'rgba(74,63,53,.28)'; x.shadowBlur = 30; x.shadowOffsetY = 14;
+    rrect(x, cx0, cy0, cw, ch, 14); x.fillStyle = '#fff'; x.fill(); x.restore();
+    x.save(); rrect(x, cx0, cy0, cw, ch, 14); x.clip();
+    if (img) {
+      const s = Math.max(cw / img.naturalWidth, ch / img.naturalHeight);
+      const iw = img.naturalWidth * s, ih = img.naturalHeight * s;
+      x.drawImage(img, cx0 + (cw - iw) / 2, cy0 + (ch - ih) / 2, iw, ih);
+    } else genCoverCanvas(x, book, cx0, cy0, cw, ch);
+    x.restore();
+    let y = 755;
+    x.fillStyle = P ? '#1E2320' : '#4A3F35'; x.font = F.title;
+    wrapText(x, book.title, 780, 2).forEach((l) => { x.fillText(l, W / 2, y); y += 64; });
+    x.font = '32px "Gowun Dodum"'; x.fillStyle = '#8A7B6C';
+    x.fillText(wrapText(x, (book.authors || []).join(', '), 780, 1)[0] || '', W / 2, y); y += 62;
+    if (book.rating) {
+      const sy = y + 6;
+      for (let i = 0; i < 5; i++) {
+        const sx = W / 2 - 2 * 66 + i * 66, v = book.rating - i;
+        const on = P ? '#B08A4A' : '#FFD455', off = P ? '#EFE9DC' : '#FFF7DA';
+        canvasStar(x, sx, sy, 26, off);
+        if (v >= 1) canvasStar(x, sx, sy, 26, on);
+        else if (v >= 0.5) { x.save(); x.beginPath(); x.rect(sx - 30, sy - 30, 30, 60); x.clip(); canvasStar(x, sx, sy, 26, on); x.restore(); }
+      }
+      y += 100;
+    } else y += 30;
+    const words = book.oneLine || (book.review || '').replace(/\s+/g, ' ').slice(0, 110);
+    if (words) {
+      x.font = '400 42px "Gowun Batang"'; x.fillStyle = '#4A3F35';
+      const ls = wrapText(x, `“${words}${book.oneLine ? '' : (book.review || '').length > 110 ? '…' : ''}”`, 760, Math.max(1, Math.floor((1150 - y) / 62)));
+      ls.forEach((l) => { x.fillText(l, W / 2, y); y += 64; });
+    }
+  }
+  // 하단 로고
+  if (P) { x.font = F.brand; x.fillStyle = T.accent; x.fillText('책봄', W / 2, 1222); }
+  else { canvasLeaf(x, W / 2 - 86, 1262, 1.3, -0.9); x.font = F.brand; x.fillStyle = T.accent; x.fillText('책봄', W / 2, 1270); }
+  return c;
+}
+
+/* =========================================================
+   백업
+   ========================================================= */
+async function exportBackup() {
+  const data = { app: 'chaekbom', version: 1, exportedAt: new Date().toISOString(), books: S.books, quotes: S.quotes, settings: S.settings };
+  const blob = new Blob([JSON.stringify(data)], { type: 'application/json' });
+  const name = `책봄-백업-${today()}.json`;
+  const file = new File([blob], name, { type: 'application/json' });
+  let ok = false;
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: '책봄 백업' }); ok = true; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  if (!ok) downloadBlob(blob, name);
+  S.settings.lastBackupAt = Date.now();
+  S.settings.booksAtBackup = S.books.length;
+  await saveSettings();
+  toast('백업 파일을 만들었어요 💾 iCloud Drive에 보관해 두세요');
+  render();
+}
+async function importBackup(file) {
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { toast('백업 파일을 읽지 못했어요'); return; }
+  if (!data || data.app !== 'chaekbom' || !Array.isArray(data.books)) { toast('책봄 백업 파일이 아니에요'); return; }
+  const qn = (data.quotes || []).length;
+  if (!confirm(`책 ${data.books.length}권, 문장 ${qn}개가 담긴 백업이에요.\n불러오면 지금 기록은 백업 내용으로 바뀌어요. 계속할까요?`)) return;
+  try {
+    await DB.clear('books'); await DB.clear('quotes');
+    for (const b of data.books) await DB.put('books', b);
+    for (const q of data.quotes || []) await DB.put('quotes', q);
+    S.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}), lastBackupAt: Date.now(), booksAtBackup: data.books.length };
+    await saveSettings();
+    await loadAll();
+    applyTheme();
+    toast('백업을 불러왔어요 🌸');
+    location.hash = '#/home'; render();
+  } catch (e) { dbErr(e); }
+}
+
+/* =========================================================
+   이벤트
+   ========================================================= */
+const ACTS = {
+  closeSheet,
+  openAdd,
+  openScan,
+  manualIsbn,
+  manualAdd: () => openBookForm({ title: $('#addQ')?.value.trim() || '' }),
+  pickResult: (el) => {
+    const r = S.lastResults?.[+el.dataset.i];
+    if (!r) return;
+    const have = S.books.find((b) => r.isbn && b.isbn === r.isbn);
+    if (have) { closeSheet(); toast('이미 책장에 있는 책이에요 📚'); location.hash = '#/book/' + have.id; return; }
+    openBookForm(r);
+  },
+  pickCover: () => $('#fileCover').click(),
+  clearCover: () => { S.form.cover = ''; $('#formCover').innerHTML = coverHTML({ title: $('#bf-title').value }); },
+  formStatus: (el) => { S.form.status = el.dataset.st; $$('#formStatus button').forEach((b) => b.classList.toggle('on', b === el)); },
+  editBook: (el) => openBookForm({}, el.dataset.id),
+  deleteBook: async (el) => {
+    const b = getBook(el.dataset.id);
+    if (!b || !confirm(`"${b.title}"을(를) 책장에서 뺄까요?\n서평과 문장도 함께 지워져요.`)) return;
+    const qs = S.quotes.filter((q) => q.bookId === b.id);
+    S.books = S.books.filter((x) => x.id !== b.id);
+    S.quotes = S.quotes.filter((q) => q.bookId !== b.id);
+    try { await DB.del('books', b.id); for (const q of qs) await DB.del('quotes', q.id); } catch (e) { dbErr(e); }
+    toast('책장에서 뺐어요');
+    location.hash = '#/shelf';
+  },
+  setStatus: async (el) => {
+    const b = getBook(route().id);
+    if (!b || b.status === el.dataset.st) return;
+    const finished = applyStatus(b, el.dataset.st);
+    await saveBook(b);
+    if (finished) toast('완독을 축하해요! 🌸 별점과 한 줄 평을 남겨 볼까요?', 3200);
+    render();
+  },
+  rate: async (el) => {
+    const b = getBook(route().id);
+    if (!b) return;
+    const v = +el.dataset.v;
+    b.rating = b.rating === v ? 0 : v;
+    await saveBook(b);
+    $('#rateBox').innerHTML = `${starsHTML(b.rating, true)}<div class="small muted" style="margin-top:2px">${b.rating ? `${b.rating}점` : '별을 눌러 평가해 주세요 (반 별도 돼요)'}</div>`;
+    flashSaved();
+  },
+  openProgress: (el) => openProgress(el.dataset.id),
+  addPages: (el) => { const i = $('#pg-cur'); i.value = (+i.value || 0) + +el.dataset.n; },
+  finishBook: async (el) => {
+    const b = getBook(el.dataset.id);
+    if (!b) return;
+    const total = +$('#pg-total')?.value || +b.pages || 0;
+    b.pages = total;
+    applyStatus(b, 'done');
+    await saveBook(b);
+    closeSheet();
+    toast('완독을 축하해요! 🌸', 3000);
+    location.hash = '#/book/' + b.id; render();
+  },
+  openQuote: (el) => openQuote({ bookId: el?.dataset.book || (route().view === 'book' ? route().id : null), quoteId: el?.dataset.quote }),
+  deleteQuote: async (el) => {
+    const id = el.dataset.quote;
+    if (!confirm('이 문장을 지울까요?')) return;
+    S.quotes = S.quotes.filter((q) => q.id !== id);
+    try { await DB.del('quotes', id); } catch (e) { dbErr(e); }
+    render();
+  },
+  nextQuote: () => { S.quoteShift++; render(); },
+  openCard: (el) => openCard({ bookId: el.dataset.book, quoteId: el.dataset.quote }),
+  cardTheme: (el) => {
+    S.card.theme = el.dataset.t;
+    $$('#themeChips .chip').forEach((c) => c.classList.toggle('on', c === el));
+    $('#cardPreview').innerHTML = '<div class="loading">카드를 그리고 있어요…</div>';
+    drawCurrentCard();
+  },
+  shareCard,
+  shelfStatus: (el) => { S.shelf.status = el.dataset.st; render(); },
+  shelfFilter: (el) => { S.shelf = { ...S.shelf, status: el.dataset.st, q: '', genre: '', tag: '' }; },
+  shelfView: async (el) => { S.settings.shelfView = el.dataset.v; await saveSettings(); render(); },
+  goBack: () => { if (history.length > 1) history.back(); else location.hash = '#/shelf'; },
+  year: (el) => { S.statsYear = Math.min(new Date().getFullYear(), S.statsYear + +el.dataset.d); render(); },
+  openGoal: () => {
+    const y = route().view === 'stats' ? S.statsYear : new Date().getFullYear();
+    openSheet(`${sheetHead(`${y}년 독서 목표`)}
+      <form data-form="goal" data-y="${y}"><div class="center">${sproutSVG(3).replace('class="sprout"', 'class="sprout" style="width:150px"')}</div>
+      <div class="field"><label for="goalIn">올해 몇 권을 읽어 볼까요?</label><input class="inp" id="goalIn" type="number" inputmode="numeric" min="0" max="999" value="${S.settings.goals[y] || ''}" placeholder="예) 24" style="font-size:24px;text-align:center"></div>
+      <div class="btn-row" style="margin-bottom:12px">${[12, 24, 36, 52].map((n) => `<button type="button" class="btn sm ghost" data-act="goalPreset" data-n="${n}">${n}권</button>`).join('')}</div>
+      <button class="btn block" type="submit">목표 심기</button></form>`);
+  },
+  goalPreset: (el) => { $('#goalIn').value = el.dataset.n; },
+  setTheme: async (el) => { S.settings.theme = el.dataset.t; await saveSettings(); applyTheme(); render(); toast(el.dataset.t === 'store' ? '깔끔한 서점으로 바꿨어요' : '봄 들판으로 바꿨어요 🌱'); },
+  dismissInstall: async () => { S.settings.installDismissed = true; await saveSettings(); render(); },
+  snoozeBackup: async () => { S.settings.backupSnoozeUntil = Date.now() + 3 * 864e5; await saveSettings(); render(); },
+  exportBackup,
+  importBackup: () => $('#fileBackup').click(),
+  testKey: async () => {
+    const inp = $('#s-key');
+    if (inp) { S.settings.kakaoKey = inp.value.trim(); await saveSettings(); }
+    try { const r = await kakaoSearch('어린 왕자'); toast(`연결 성공! 🌸 (검색 결과 ${r.length}권)`); } catch (e) { toast(kakaoErrMsg(e), 3200); }
+  },
+  delGenre: async (el) => { S.settings.genres.splice(+el.dataset.i, 1); await saveSettings(); render(); },
+  resetAll: async () => {
+    if (!confirm('모든 책과 서평, 문장을 지울까요?\n되돌릴 수 없어요. 먼저 백업하는 것을 권해요.')) return;
+    if (!confirm('정말 모두 지울까요?')) return;
+    await DB.clear('books'); await DB.clear('quotes');
+    S.books = []; S.quotes = [];
+    toast('모두 지웠어요');
+    location.hash = '#/home'; render();
+  },
+};
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const fn = ACTS[el.dataset.act];
+  if (!fn) return;
+  if (el.tagName !== 'A') e.preventDefault();
+  fn(el, e);
+});
+
+document.addEventListener('submit', async (e) => {
+  const f = e.target.closest('[data-form]');
+  if (!f) return;
+  e.preventDefault();
+  const kind = f.dataset.form;
+  if (kind === 'search') { $('#addQ').blur(); doSearch($('#addQ').value); }
+  if (kind === 'isbn') { const v = $('#isbnIn').value.replace(/[^0-9Xx]/g, ''); if (v.length >= 10) onIsbn(v); else toast('13자리 번호를 확인해 주세요'); }
+  if (kind === 'book') submitBookForm();
+  if (kind === 'progress') submitProgress(f.dataset.id);
+  if (kind === 'quote') submitQuote(f.dataset.quote);
+  if (kind === 'goal') {
+    S.settings.goals[f.dataset.y] = clamp(+$('#goalIn').value || 0, 0, 999);
+    await saveSettings(); closeSheet(); toast('목표를 심었어요 🌱'); render();
+  }
+  if (kind === 'addGenre') {
+    const v = $('#newGenre').value.trim();
+    if (v && !S.settings.genres.includes(v)) { S.settings.genres.push(v); await saveSettings(); render(); }
+  }
+});
+
+const saveBookField = debounce(async (id, field, value) => {
+  const b = getBook(id);
+  if (!b) return;
+  b[field] = field === 'tags' ? parseTags(value) : value;
+  await saveBook(b);
+  flashSaved();
+}, 450);
+
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (t.id === 'shelfQ') { S.shelf.q = t.value; renderShelfList(); }
+  else if (t.id === 'quoteQ') { S.quoteQ = t.value; renderQuoteList(); }
+  else if (t.dataset.bf && (t.tagName === 'TEXTAREA' || t.type === 'text' || !t.type)) {
+    if (t.dataset.bf !== 'tags') saveBookField(route().id, t.dataset.bf, t.value);
+  }
+});
+document.addEventListener('change', async (e) => {
+  const t = e.target;
+  if (t.dataset.bf) {
+    const b = getBook(route().id);
+    if (!b) return;
+    b[t.dataset.bf] = t.dataset.bf === 'tags' ? parseTags(t.value) : t.value;
+    await saveBook(b);
+    flashSaved();
+    if (['tags', 'genre'].includes(t.dataset.bf)) {
+      const box = $('.detail-hero .tags');
+      if (box) box.innerHTML = `${b.genre ? `<span class="tag genre">${esc(b.genre)}</span>` : ''}${(b.tags || []).map((x) => `<span class="tag">#${esc(x)}</span>`).join('')}`;
+    }
+    return;
+  }
+  if (t.dataset.shelf) { S.shelf[t.dataset.shelf] = t.value; renderShelfList(); return; }
+  if (t.dataset.set) { S.settings[t.dataset.set] = t.value.trim(); await saveSettings(); toast('저장했어요'); return; }
+  if (t.dataset.goal) { S.settings.goals[t.dataset.goal] = clamp(+t.value || 0, 0, 999); await saveSettings(); toast('목표를 저장했어요 🌱'); return; }
+  if (t.id === 'fileCover' && t.files[0]) {
+    try {
+      S.form.cover = await resizeImage(t.files[0], 420);
+      $('#formCover').innerHTML = coverHTML({ title: $('#bf-title')?.value, cover: S.form.cover });
+    } catch { toast('사진을 불러오지 못했어요'); }
+    t.value = '';
+  }
+  if (t.id === 'fileBackup' && t.files[0]) { await importBackup(t.files[0]); t.value = ''; }
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sheetWrap').hidden) closeSheet(); });
+window.addEventListener('hashchange', () => { if (!$('#sheetWrap').hidden) closeSheet(); render(); });
+
+function applyTheme() {
+  const t = S.settings.theme === 'spring' ? 'spring' : 'store';
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('cb-theme', t); } catch { /* 무시 */ }
+  const m = document.querySelector('meta[name=theme-color]');
+  if (m) m.content = t === 'store' ? '#FFFFFF' : '#FFF8EC';
+}
+
+/* =========================================================
+   시작
+   ========================================================= */
+(async function init() {
+  $$('.tabbar [data-icon]').forEach((s) => { s.innerHTML = ICON[s.dataset.icon]; });
+  try {
+    await DB.open();
+    await loadAll();
+    applyTheme();
+  } catch (e) {
+    console.error(e);
+    $('#main').innerHTML = `<div class="card empty">${springSVG()}<p>저장 공간을 열 수 없어요.<br>개인정보 보호 브라우징을 끄고 다시 열어 주세요.</p></div>`;
+    return;
+  }
+  render();
+  try { navigator.storage?.persist?.(); } catch { /* 무시 */ }
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+})();
