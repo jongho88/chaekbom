@@ -445,3 +445,22 @@ details.help summary{padding:8px 0}
 .share-url{font-weight:700;font-size:16px;margin:0 0 4px;word-break:break-all}
 .btn{white-space:nowrap}
 .share-card .btn-row .btn{padding-left:12px;padding-right:12px}
+
+/* ===== 아래 메뉴: 탭마다 색 ===== */
+.tabbar a[data-tab="home"]{--tc:#5E9A45;--tb:#E3F2D3}
+.tabbar a[data-tab="shelf"]{--tc:#D9708C;--tb:#FDE3EA}
+.tabbar a[data-tab="stats"]{--tc:#C99A0C;--tb:#FFF2BF}
+.tabbar a[data-tab="quotes"]{--tc:#4C9BAA;--tb:#DDF0F3}
+.tabbar a[data-tab="settings"]{--tc:#9B7BC0;--tb:#F1E6FA}
+[data-theme="store"] .tabbar a[data-tab="home"]{--tc:#1F4D3A;--tb:#E4EEE8}
+[data-theme="store"] .tabbar a[data-tab="shelf"]{--tc:#7A2E2E;--tb:#F5E6E3}
+[data-theme="store"] .tabbar a[data-tab="stats"]{--tc:#9A7536;--tb:#F5EEDF}
+[data-theme="store"] .tabbar a[data-tab="quotes"]{--tc:#2C3A55;--tb:#E6EAF2}
+[data-theme="store"] .tabbar a[data-tab="settings"]{--tc:#5E4636;--tb:#F0E9E3}
+.tabbar a .ti{color:var(--tc);opacity:.72;transition:background .2s,opacity .2s,transform .2s}
+.tabbar a .ti svg{fill:none;transition:fill .2s}
+.tabbar a.on, [data-theme="store"] .tabbar a.on{color:var(--tc);font-weight:700}
+.tabbar a.on .ti, [data-theme="store"] .tabbar a.on .ti{background:var(--tb);opacity:1;box-shadow:none;border-radius:99px;transform:translateY(-1px)}
+.tabbar a.on .ti svg{fill:var(--tb)}
+.tabbar a:active .ti{transform:scale(.92)}
+@media (prefers-reduced-motion:reduce){.tabbar a .ti{transition:none}}

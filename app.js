@@ -35,6 +35,9 @@ const COVER_PALETTES = [
   ['#FDE3EA', '#F4A3B6'], ['#E3F2D3', '#7DB860'], ['#FFF2BF', '#F2C230'],
   ['#DDF0F3', '#7CC2CF'], ['#F1E6FA', '#C2A0DC'], ['#FFE6D5', '#F2A779'],
 ];
+// 책 검색 중간 서버(Cloudflare Worker) 주소. 비어 있으면 설정의 개인 키만 사용해요.
+const SEARCH_PROXY = '';
+const canSearch = () => !!((S.settings.kakaoKey || '').trim() || SEARCH_PROXY);
 const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
 /* ---------- 상태 ---------- */
@@ -632,7 +635,7 @@ VIEWS.settings = () => {
       <div class="field" style="margin-bottom:10px"><label for="s-key">REST API 키</label>
         <input class="inp" id="s-key" data-set="kakaoKey" placeholder="32자리 키를 붙여 넣어 주세요" value="${esc(st.kakaoKey)}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
       <button class="btn sm" data-act="testKey">연결 확인하기</button>
-      <span class="small muted" style="margin-left:6px">${st.kakaoKey ? '키가 저장되어 있어요' : '아직 키가 없어요'}</span>
+      <span class="small muted" style="margin-left:6px">${st.kakaoKey ? '내 키로 검색해요' : SEARCH_PROXY ? '책봄 서버로 검색해요 (키 없어도 돼요)' : '아직 키가 없어요'}</span>
       <details class="help"><summary>키 받는 방법 (무료)</summary>
         <ol class="steps">
           <li><b>developers.kakao.com</b>에 카카오 계정으로 로그인해요.</li>
@@ -676,7 +679,7 @@ VIEWS.settings = () => {
   <section class="sec"><div class="card">
     <div class="set-row"><span>책 ${S.books.length}권 · 문장 ${S.quotes.length}개</span><button class="btn sm danger" data-act="resetAll">모든 기록 지우기</button></div>
   </div></section>
-  <p class="center small muted">책봄 v6 · 봄처럼 한 페이지씩</p>`;
+  <p class="center small muted">책봄 v7 · 봄처럼 한 페이지씩</p>`;
 };
 
 /* =========================================================
@@ -739,13 +742,13 @@ function flashSaved() {
    ========================================================= */
 async function kakaoSearch(query, target) {
   const key = (S.settings.kakaoKey || '').trim();
-  if (!key) throw new Error('NOKEY');
-  const u = new URL('https://dapi.kakao.com/v3/search/book');
+  if (!key && !SEARCH_PROXY) throw new Error('NOKEY');
+  const u = new URL(key ? 'https://dapi.kakao.com/v3/search/book' : SEARCH_PROXY.replace(/\/$/, '') + '/search');
   u.searchParams.set('query', query);
-  u.searchParams.set('size', '20');
+  if (key) u.searchParams.set('size', '20');
   if (target) u.searchParams.set('target', target);
   let r;
-  try { r = await fetch(u, { headers: { Authorization: 'KakaoAK ' + key } }); } catch { throw new Error('NET'); }
+  try { r = await fetch(u, key ? { headers: { Authorization: 'KakaoAK ' + key } } : {}); } catch { throw new Error('NET'); }
   if (r.status === 401 || r.status === 403) throw new Error('BADKEY');
   if (!r.ok) throw new Error('HTTP' + r.status);
   const j = await r.json();
@@ -763,7 +766,7 @@ function kakaoErrMsg(e) {
    책 추가 흐름
    ========================================================= */
 function openAdd() {
-  const noKey = !S.settings.kakaoKey;
+  const noKey = !canSearch();
   openSheet(`${sheetHead('책 추가하기')}
     ${noKey ? `<div class="banner" style="margin-bottom:12px"><div class="bi">${SEC.key}</div><div class="bt"><b>검색하려면 카카오 키가 필요해요</b><a class="link" href="#/settings" data-act="closeSheet">설정에서 키 넣기</a> · 지금은 직접 입력할 수 있어요.</div></div>` : ''}
     <form data-form="search"><label class="search">${ICON.search}<input id="addQ" type="search" placeholder="책 제목이나 저자" autocomplete="off" enterkeyhint="search"></label></form>
@@ -847,7 +850,7 @@ async function onIsbn(code) {
   code = code.replace(/[^0-9Xx]/g, '');
   const have = S.books.find((b) => b.isbn === code);
   if (have) { closeSheet(); toast('이미 책장에 있는 책이에요 📚'); location.hash = '#/book/' + have.id; return; }
-  if (!S.settings.kakaoKey) { toast('카카오 키가 없어 직접 입력으로 넘어가요'); openBookForm({ isbn: code }); return; }
+  if (!canSearch()) { toast('카카오 키가 없어 직접 입력으로 넘어가요'); openBookForm({ isbn: code }); return; }
   openSheet(`${sheetHead('책을 찾고 있어요')}<p class="center muted">ISBN ${esc(code)}</p>`);
   try {
     const res = await kakaoSearch(code, 'isbn');
