@@ -615,6 +615,18 @@ VIEWS.settings = () => {
         <b>봄 들판</b><span class="small muted">수채화 일러스트, 둥근 서체</span></button>
     </div></section>
 
+  <section class="sec"><div class="sec-h"><h2>${SEC.phone}친구에게 알려 주기</h2></div>
+    <div class="card share-card">
+      <img class="qr" src="icons/qr.svg" alt="책봄 주소 QR 코드" width="180" height="180">
+      <p class="share-url">${esc(appUrl().replace(/^https?:\/\//, '').replace(/\/$/, ''))}</p>
+      <p class="small muted" style="margin:0 0 14px">친구 폰 카메라로 QR 코드를 비추면 책봄이 바로 열려요.</p>
+      <div class="btn-row">
+        <button class="btn" data-act="shareApp">${ICON.share}카톡으로 보내기</button>
+        <button class="btn ghost" data-act="copyLink">링크 복사</button>
+      </div>
+      <p class="small muted" style="margin:10px 0 0">카톡으로 보내기를 누르면 공유 창이 열려요. 거기서 <b>카카오톡</b>을 고르면 돼요.</p>
+    </div></section>
+
   <section class="sec"><div class="sec-h"><h2>${SEC.key}카카오 책 검색</h2></div>
     <div class="card">
       <div class="field" style="margin-bottom:10px"><label for="s-key">REST API 키</label>
@@ -664,7 +676,7 @@ VIEWS.settings = () => {
   <section class="sec"><div class="card">
     <div class="set-row"><span>책 ${S.books.length}권 · 문장 ${S.quotes.length}개</span><button class="btn sm danger" data-act="resetAll">모든 기록 지우기</button></div>
   </div></section>
-  <p class="center small muted">책봄 v5 · 봄처럼 한 페이지씩</p>`;
+  <p class="center small muted">책봄 v6 · 봄처럼 한 페이지씩</p>`;
 };
 
 /* =========================================================
@@ -1375,6 +1387,15 @@ const ACTS = {
   },
   goalPreset: (el) => { $('#goalIn').value = el.dataset.n; },
   setTheme: async (el) => { S.settings.theme = el.dataset.t; await saveSettings(); applyTheme(); render(); toast(el.dataset.t === 'store' ? '깔끔한 서점으로 바꿨어요' : '봄 들판으로 바꿨어요 🌱'); },
+  shareApp: async () => {
+    const url = appUrl();
+    const data = { title: '책봄', text: '책을 읽고 서평을 남기는 나만의 책장, 책봄이에요.', url };
+    if (navigator.share) {
+      try { await navigator.share(data); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    await copyText(url) ? toast('링크를 복사했어요. 카톡 대화창에 붙여 넣어 주세요.', 3000) : toast(url, 4000);
+  },
+  copyLink: async () => { const url = appUrl(); (await copyText(url)) ? toast('링크를 복사했어요') : toast(url, 4000); },
   dismissInstall: async () => { S.settings.installDismissed = true; await saveSettings(); render(); },
   snoozeBackup: async () => { S.settings.backupSnoozeUntil = Date.now() + 3 * 864e5; await saveSettings(); render(); },
   exportBackup,
@@ -1469,6 +1490,15 @@ document.addEventListener('change', async (e) => {
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#sheetWrap').hidden) closeSheet(); });
 window.addEventListener('hashchange', () => { if (!$('#sheetWrap').hidden) closeSheet(); render(); });
 
+const appUrl = () => new URL('./', location.href).href.replace(/#.*$/, '');
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch {
+    try {
+      const a = document.createElement('textarea'); a.value = t; a.setAttribute('readonly', ''); a.style.position = 'fixed'; a.style.opacity = '0';
+      document.body.appendChild(a); a.select(); const ok = document.execCommand('copy'); a.remove(); return ok;
+    } catch { return false; }
+  }
+}
 function applyTheme() {
   const t = S.settings.theme === 'spring' ? 'spring' : 'store';
   document.documentElement.dataset.theme = t;

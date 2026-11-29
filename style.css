@@ -438,3 +438,10 @@ details.help summary{padding:8px 0}
 [data-theme="store"] :is(.inp,.search,.sel,.chip,.views){background:#FAF9F6}
 [data-theme="store"] .bookcase{background:#F5F2EC}
 [data-theme="store"] .sheet{background:#FFFFFF}
+
+/* 친구에게 알려 주기 */
+.share-card{text-align:center}
+.share-card .qr{display:block;width:180px;height:180px;margin:4px auto 10px;border-radius:12px;border:1px solid var(--line);padding:6px;background:#fff}
+.share-url{font-weight:700;font-size:16px;margin:0 0 4px;word-break:break-all}
+.btn{white-space:nowrap}
+.share-card .btn-row .btn{padding-left:12px;padding-right:12px}
