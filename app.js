@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 // 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
 const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
 const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
@@ -1371,6 +1371,8 @@ async function drawCard({ book, quote, theme }) {
 
 
 
+// 받는 사람·보내는 사람 이름용 손글씨체
+const HAND = (px) => `${px}px "Nanum Pen Script", "Gowun Batang", serif`;
 /* ---------- 엽서 카드: 가로형 우편엽서 ---------- */
 function canvasStamp(x, X, Y, w, h) {
   // 톱니 가장자리 우표
@@ -1418,8 +1420,8 @@ async function drawPostcard({ book, quote, to, note, from }) {
   const W = 1500, H = 1000;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d');
-  try { await Promise.all([document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('30px "Gowun Dodum"')]); } catch { /* 기본 글꼴 */ }
-  const INK = '#2A2E2B', SOFT = '#6B6F68', GOLD = '#B08A4A', RULE = '#E3D9C6', RED = '#7A2E2E';
+  try { await Promise.all([document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('30px "Gowun Dodum"'), document.fonts.load(HAND(60))]); } catch { /* 기본 글꼴 */ }
+  const INK = '#2A2E2B', SOFT = '#6B6F68', GOLD = '#B08A4A', RULE = '#E3D9C6', RED = '#7A2E2E', PEN = '#26355A';
   const d = new Date(), dateTxt = `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
   // 종이
   x.fillStyle = '#F6F1E6'; x.fillRect(0, 0, W, H);
@@ -1501,11 +1503,11 @@ async function drawPostcard({ book, quote, to, note, from }) {
   x.textAlign = 'left';
   if (to) {
     x.font = '400 26px "Gowun Batang"'; x.fillStyle = GOLD; x.fillText('To.', RX, lineY[0]);
-    x.font = '700 40px "Gowun Batang"'; x.fillStyle = INK; x.fillText(`${to}에게`, RX + 56, lineY[0]);
+    x.font = HAND(62); x.fillStyle = PEN; x.fillText(`${to}에게`, RX + 56, lineY[0] + 4);
   }
   if (from) {
     x.textAlign = 'right';
-    x.font = '700 38px "Gowun Batang"'; x.fillStyle = INK; x.fillText(from, W - 70, lineY[3]);
+    x.font = HAND(60); x.fillStyle = PEN; x.fillText(from, W - 70, lineY[3] + 4);
     const nw = x.measureText(from).width;
     x.font = '400 26px "Gowun Batang"'; x.fillStyle = GOLD; x.fillText('From.', W - 70 - nw - 14, lineY[3]);
     x.textAlign = 'left';
@@ -1533,8 +1535,8 @@ async function drawLetter({ book, quote, to, note, from }) {
   const W = 1080, M = 104, IN = W - M * 2;
   const c = document.createElement('canvas'); c.width = W; c.height = 1350;
   const x = c.getContext('2d');
-  try { await Promise.all([document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('30px "Gowun Dodum"')]); } catch { /* 기본 글꼴 */ }
-  const INK = '#2A2E2B', SOFT = '#6B6F68', GOLD = '#B08A4A', RULE = '#E9E1D1', PAPER = '#FBF8F1';
+  try { await Promise.all([document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('30px "Gowun Dodum"'), document.fonts.load(HAND(60))]); } catch { /* 기본 글꼴 */ }
+  const INK = '#2A2E2B', SOFT = '#6B6F68', GOLD = '#B08A4A', RULE = '#E9E1D1', PAPER = '#FBF8F1', PEN = '#26355A';
   const img = quote ? null : await loadImg(book.cover);
   const d = new Date();
   const dateTxt = `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
@@ -1547,7 +1549,7 @@ async function drawLetter({ book, quote, to, note, from }) {
     let y = 168;
     // 머리: To. 받는 사람 + 날짜
     x.font = '700 46px "Gowun Batang"';
-    if (to) { T('To.', M, y, '400 30px "Gowun Batang"', GOLD); T(`${to}에게`, M + 62, y, '700 46px "Gowun Batang"', INK); }
+    if (to) { T('To.', M, y, '400 30px "Gowun Batang"', GOLD); T(`${to}에게`, M + 62, y + 4, HAND(66), PEN); }
     else T('책 한 권을 건네며', M, y, '700 42px "Gowun Batang"', INK);
     T(dateTxt, W - M, y, '26px "Gowun Dodum"', SOFT, 'right');
     if (note) {
@@ -1627,9 +1629,9 @@ async function drawLetter({ book, quote, to, note, from }) {
     y += 56;
     const fy = Math.max(y + 40, (H || 0) - 190);
     if (from) {
-      x.font = '700 42px "Gowun Batang"';
+      x.font = HAND(64);
       const nameW = x.measureText(from).width;
-      T(from, W - M, fy, '700 42px "Gowun Batang"', INK, 'right');
+      T(from, W - M, fy + 4, HAND(64), PEN, 'right');
       T('From.', W - M - nameW - 16, fy, '400 30px "Gowun Batang"', GOLD, 'right');
       x.font = '400 30px "Gowun Batang"';
       const fromW = x.measureText('From.').width;
