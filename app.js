@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '2.2';
+const APP_VERSION = '2.3';
 // 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
 const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
 const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
@@ -1086,12 +1086,9 @@ const CARD_THEMES = {
   'post-kraft': { name: '크라프트 엽서', dot: '#C9A57A', letter: true, post: 'kraft' },
   'post-picture': { name: '그림엽서', dot: '#1F4D3A', letter: true, post: 'picture' },
   store: { name: '서점', dot: '#1F4D3A', bg: '#FFFFFF', plain: true, accent: '#1F4D3A', gold: '#B08A4A' },
-  blossom: { name: '벚꽃', dot: '#F4A3B6', bg: '#FFF5F3', wash: ['#F4A3B6', '#FDE3EA', '#FFD455'], accent: '#D9708C', petals: ['#F7B8C7', '#FFFFFF', '#F4A3B6'] },
-  sprout: { name: '새싹', dot: '#9ED27F', bg: '#F7FBEF', wash: ['#9ED27F', '#E3F2D3', '#BFE2E8'], accent: '#5E9A45', petals: ['#FFFFFF', '#FFD455', '#FDE3EA'] },
-  forsythia: { name: '개나리', dot: '#FFD455', bg: '#FFFBEA', wash: ['#FFD455', '#FFF2BF', '#9ED27F'], accent: '#B98A06', petals: ['#FFD455', '#FFE58A', '#FFFFFF'] },
 };
 function openCard({ bookId, quoteId }) {
-  S.card = { bookId, quoteId, theme: S.card?.theme || 'letter', to: S.card?.to || '', note: '', from: S.settings.cardFrom || '' };
+  S.card = { bookId, quoteId, theme: CARD_THEMES[S.card?.theme] ? S.card.theme : 'letter', to: S.card?.to || '', note: '', from: S.settings.cardFrom || '' };
   openSheet(`${sheetHead(quoteId ? '문장 카드' : '서평 카드')}
     <div class="chips" style="padding-top:0" id="themeChips">${Object.entries(CARD_THEMES).map(([k, t]) => `<button class="chip${S.card.theme === k ? ' on' : ''}" data-act="cardTheme" data-t="${k}"><span class="dot" style="background:${t.dot}"></span>${t.name}</button>`).join('')}</div>
     <div id="letterFields" style="margin-top:8px"${CARD_THEMES[S.card.theme]?.letter ? '' : ' hidden'}>
@@ -1242,7 +1239,7 @@ function genCoverCanvas(x, b, X, Y, w, h) {
   x.fillText(wrapText(x, (b.authors || []).join(', '), w - 40, 1)[0] || '', X + w / 2, Y + h - 40);
 }
 async function drawCard({ book, quote, theme }) {
-  const W = 1080, T = CARD_THEMES[theme] || CARD_THEMES.blossom;
+  const W = 1080, T = CARD_THEMES[theme]?.plain ? CARD_THEMES[theme] : CARD_THEMES.store;
   const c = document.createElement('canvas'); c.width = W; c.height = 1350;
   const x = c.getContext('2d');
   try { await Promise.all([document.fonts.load('60px Jua'), document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('36px "Gowun Dodum"')]); } catch { /* 기본 글꼴 사용 */ }
@@ -1673,11 +1670,20 @@ async function drawLetter({ book, quote, to, note, from }) {
   try { await Promise.all([document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('30px "Gowun Dodum"'), document.fonts.load(HAND(60))]); } catch { /* 기본 글꼴 */ }
   const INK = '#2A2E2B', SOFT = '#6B6F68', GOLD = '#B08A4A', RULE = '#E9E1D1', PAPER = '#FBF8F1', PEN = '#26355A';
   const img = quote ? null : await loadImg(book.cover);
+  const appIcon = await loadOne('icons/icon-512.png', false);
   const d = new Date();
   const dateTxt = `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
   const review = quote ? '' : (book.review || '').trim();
   const MAXH = 1920;
 
+  // From 앞의 책봄 아이콘 (둥근 네모, 살짝 그림자)
+  const drawAppIcon = (cx, cy) => {
+    const s = 76, r = 18;
+    if (!appIcon) { canvasSeal(x, cx, cy, 38); return; }
+    x.save(); x.shadowColor = 'rgba(42,46,43,.22)'; x.shadowBlur = 10; x.shadowOffsetY = 3;
+    rrect(x, cx - s / 2, cy - s / 2, s, s, r); x.fillStyle = '#fff'; x.fill(); x.restore();
+    x.save(); rrect(x, cx - s / 2, cy - s / 2, s, s, r); x.clip(); x.drawImage(appIcon, cx - s / 2, cy - s / 2, s, s); x.restore();
+  };
   // 한 번은 높이만 재고(draw=false), 한 번은 실제로 그려요
   const run = (draw, H) => {
     const T = (s, px, py, font, color, align = 'left') => { if (!draw) return; x.font = font; x.fillStyle = color; x.textAlign = align; x.fillText(s, px, py); };
@@ -1770,8 +1776,8 @@ async function drawLetter({ book, quote, to, note, from }) {
       T('From.', W - M - nameW - 16, fy, '400 30px "Gowun Batang"', GOLD, 'right');
       x.font = '400 30px "Gowun Batang"';
       const fromW = x.measureText('From.').width;
-      if (draw) canvasSeal(x, W - M - nameW - 16 - fromW - 56, fy - 14, 38);
-    } else if (draw) canvasSeal(x, W - M - 38, fy - 14, 38);
+      if (draw) drawAppIcon(W - M - nameW - 16 - fromW - 56, fy - 14);
+    } else if (draw) drawAppIcon(W - M - 38, fy - 14);
     return fy + 150;
   };
 
