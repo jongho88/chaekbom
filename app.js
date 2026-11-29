@@ -152,12 +152,19 @@ function sproutSVG(stage = 0) {
 }
 
 function logoSVG() {
-  return `<svg viewBox="0 0 48 48" aria-hidden="true">${G(`
-    <path d="M24 30 C24 22 23 18 24 12" fill="none" stroke-width="2.2"/>
-    ${LEAF(24, 19, 0.5, -160)}${LEAF(24, 16, 0.5, -20)}
-    <path d="M5 32 Q14 27 24 32 Q34 27 43 32 L43 41 Q34 36 24 41 Q14 36 5 41Z" fill="#FFFDF8"/>
-    <path d="M24 32 V41" stroke-width="2"/>
-    ${FLOWER(10, 22, 3.4, '#F4A3B6')}`, 2)}</svg>`;
+  // 홈 화면 아이콘과 같은 그림 (책에서 피어난 꽃)
+  const petals = [[256, 104, 0], [296, 133, 72], [281, 180, 144], [231, 180, 216], [216, 133, 288]]
+    .map(([x, y, r]) => `<ellipse cx="${x}" cy="${y}" rx="30" ry="24" transform="rotate(${r} ${x} ${y})"/>`).join('');
+  const leaf = 'M0 0 Q12 -13 30 -4 Q15 9 0 0Z';
+  return `<svg class="logo-mark" viewBox="52 62 408 384" aria-hidden="true">
+    <g stroke="#1E2320" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+      <path class="lg-stem" d="M256 340 C250 280 262 230 256 168" fill="none"/>
+      <path class="lg-leaf" transform="translate(256 286) rotate(-165) scale(3.3)" d="${leaf}" fill="#8CC56B" stroke-width="4.6"/>
+      <path class="lg-leaf" transform="translate(256 262) rotate(-18) scale(3.3)" d="${leaf}" fill="#8CC56B" stroke-width="4.6"/>
+      <g class="lg-flower"><g fill="#F4A3B6">${petals}</g><circle cx="256" cy="144" r="22" fill="#FFD455"/></g>
+      <path d="M70 348 Q160 306 256 348 Q352 306 442 348 L442 430 Q352 388 256 430 Q160 388 70 430Z" fill="#FFFDF8"/>
+      <path d="M256 348 V430"/>
+    </g></svg>`;
 }
 
 function decoSVG(kind) {
@@ -661,7 +668,7 @@ VIEWS.settings = () => {
   <section class="sec"><div class="card">
     <div class="set-row"><span>책 ${S.books.length}권 · 문장 ${S.quotes.length}개</span><button class="btn sm danger" data-act="resetAll">모든 기록 지우기</button></div>
   </div></section>
-  <p class="center small muted">책봄 v10 · 봄처럼 한 페이지씩</p>`;
+  <p class="center small muted">책봄 v11 · 봄처럼 한 페이지씩</p>`;
 };
 
 /* =========================================================

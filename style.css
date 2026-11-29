@@ -464,3 +464,6 @@ details.help summary{padding:8px 0}
 .tabbar a.on .ti svg{fill:var(--tb)}
 .tabbar a:active .ti{transform:scale(.92)}
 @media (prefers-reduced-motion:reduce){.tabbar a .ti{transition:none}}
+
+/* 상단 로고 */
+.logo .logo-mark{width:46px;height:44px;flex:none}
