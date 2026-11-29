@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '2.5';
+const APP_VERSION = '2.6';
 // 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
 const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
 const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
@@ -415,6 +415,7 @@ VIEWS.shelf = () => {
   <div class="chips">
     <button class="chip${f.status === 'all' ? ' on' : ''}" data-act="shelfStatus" data-st="all">전체<span class="n">${counts.all}</span></button>
     ${STATUS_KEYS.map((k) => `<button class="chip${f.status === k ? ' on' : ''}" data-act="shelfStatus" data-st="${k}">${STATUS[k].label}<span class="n">${counts[k]}</span></button>`).join('')}
+    ${S.books.some((b) => b.gift) ? `<button class="chip${f.status === 'gift' ? ' on' : ''}" data-act="shelfStatus" data-st="gift">받은 추천<span class="n">${S.books.filter((b) => b.gift).length}</span></button>` : ''}
   </div>
   <div class="toolbar">
     <select class="sel" data-shelf="sort" aria-label="정렬">
@@ -428,7 +429,8 @@ VIEWS.shelf = () => {
 function filteredBooks() {
   const f = S.shelf;
   let arr = [...S.books];
-  if (f.status !== 'all') arr = arr.filter((b) => b.status === f.status);
+  if (f.status === 'gift') arr = arr.filter((b) => b.gift);
+  else if (f.status !== 'all') arr = arr.filter((b) => b.status === f.status);
   if (f.genre) arr = arr.filter((b) => b.genre === f.genre);
   if (f.tag) arr = arr.filter((b) => (b.tags || []).includes(f.tag));
   if (f.q.trim()) {
@@ -446,6 +448,7 @@ function filteredBooks() {
 function renderShelfList() {
   const el = $('#shelfList');
   if (!el) return;
+  if (S.shelf.status === 'gift') { el.innerHTML = giftListHTML(); return; }
   if (!S.books.length) {
     el.innerHTML = `<div class="card empty">${springSVG()}<p>아직 책장이 비어 있어요.<br>바코드를 찍거나 제목으로 찾아 첫 책을 꽂아 보세요.</p><button class="btn pink" data-act="openAdd">${ICON.plus}책 추가하기</button></div>`;
     return;
@@ -511,8 +514,13 @@ VIEWS.book = (id) => {
       <div class="field" style="margin:0"><label for="f-end">다 읽은 날</label><input class="inp" id="f-end" type="date" data-bf="endDate" value="${esc(b.endDate || '')}"></div>
     </div></div></section>` : ''}
 
-  ${b.gift ? `<section class="sec"><div class="card gift-note"><div class="small muted">${b.gift.from ? `${esc(b.gift.from)}님이 추천한 책` : '추천받은 책'}</div>
-    ${b.gift.rating ? starsHTML(b.gift.rating, false, 15) : ''}${b.gift.oneLine ? `<div class="gift-q">“${esc(b.gift.oneLine)}”</div>` : ''}</div></section>` : ''}
+  ${b.gift ? `<section class="sec"><div class="card gift-note"><div class="small muted">${b.gift.from ? `<span class="hand-name">${esc(b.gift.from)}</span>님이 추천한 책` : '추천받은 책'}</div>
+    ${b.gift.rating ? starsHTML(b.gift.rating, false, 15) : ''}${b.gift.oneLine ? `<div class="gift-q">“${esc(b.gift.oneLine)}”</div>` : ''}
+    ${b.gift.thanked ? `<div class="small" style="color:var(--leaf);font-weight:700;margin-top:6px">✓ 고마워요를 보냈어요</div><button class="btn sm ghost" style="margin-top:6px" data-act="openThanks" data-id="${b.id}">고마워요 다시 보내기</button>`
+      : `<button class="btn block" style="margin-top:10px" data-act="openThanks" data-id="${b.id}">${b.gift.from ? `${esc(b.gift.from)}님에게 ` : ''}고마워요 보내기</button>`}</div></section>` : ''}
+  ${(b.readers || []).length ? `<section class="sec"><div class="sec-h"><h2>${SEC.flower}이 책을 읽은 친구</h2></div>
+    ${b.readers.map((r) => `<div class="card reader"><div><span class="hand-name">${esc(r.name || '친구')}</span><span class="small muted"> · ${fmtDate(isoDate(r.at))}</span></div>
+      ${r.rating ? starsHTML(r.rating, false, 14) : ''}${r.oneLine ? `<div class="gift-q">“${esc(r.oneLine)}”</div>` : ''}</div>`).join('')}</section>` : ''}
 
   <section class="sec">
     <div class="sec-h"><h2>${SEC.star}나의 서평</h2><span class="saved" id="savedMark">저장됨 ✓</span></div>
@@ -1153,18 +1161,8 @@ async function kakaoCard() {
   if (!book) return;
   const key = S.cardUrl;
   try {
-    if (kakaoUpload.key !== key) {
-      btn.disabled = true; btn.textContent = '카톡 카드를 준비하고 있어요…';
-      // 카톡용으로 가볍게: JPEG로 바꿔서 올려요
-      const img = await loadOne(S.cardUrl, false);
-      const cv = document.createElement('canvas'); cv.width = img.naturalWidth; cv.height = img.naturalHeight;
-      cv.getContext('2d').drawImage(img, 0, 0);
-      const jpg = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.88));
-      const dt = new DataTransfer(); dt.items.add(new File([jpg], 'chaekbom-card.jpg', { type: 'image/jpeg' }));
-      const res = await Kakao.Share.uploadImage({ file: dt.files });
-      const o = res.infos.original;
-      kakaoUpload = { key, url: o.url, w: o.width, h: o.height };
-    }
+    if (kakaoUpload.key !== key) { btn.disabled = true; btn.textContent = '카톡 카드를 준비하고 있어요…'; }
+    await uploadForKakao(key);
     const from = S.card.from || '';
     if (!/^https?:/.test(book.coverUrl || '') && !/^https?:/.test(book.cover || '')) {
       const u = await findCoverUrl(book);
@@ -1256,6 +1254,175 @@ async function acceptGift() {
     if (u) { b.cover = u; await saveBook(b); if (route().id === b.id) render(); }
   }
   if (b.cover) cacheCover(b.id, b.cover);
+}
+
+
+/* ---------- 받은 추천 모아보기 ---------- */
+function giftListHTML() {
+  const gifts = S.books.filter((b) => b.gift);
+  if (!gifts.length) return '<p class="center muted">아직 받은 추천이 없어요.</p>';
+  const groups = {};
+  gifts.forEach((b) => { const k = b.gift.from || '친구'; (groups[k] = groups[k] || []).push(b); });
+  return Object.entries(groups).sort((a, b) => b[1].length - a[1].length).map(([name, list]) => `
+    <div class="gift-group"><div class="gift-who"><span class="hand-name">${esc(name)}</span>님이 추천한 책 ${list.length}권</div>
+    ${list.sort((a, b) => (b.gift.at || 0) - (a.gift.at || 0)).map((b) => `<a class="list-item" href="#/book/${b.id}">${coverHTML(b)}<div class="info">
+      <div class="t">${esc(b.title)} ${pill(b.status)}</div><div class="a">${esc((b.authors || []).join(', '))}</div>
+      ${b.gift.thanked ? '<div class="small" style="color:var(--leaf);font-weight:700">✓ 고마워요 보냄</div>'
+        : b.status === 'done' ? '<div class="small" style="color:#8A3A30">고마워요를 보내 보세요</div>'
+        : `<div class="small muted">${fmtDate(isoDate(b.gift.at || b.createdAt))}에 받음</div>`}</div></a>`).join('')}</div>`).join('');
+}
+
+/* ---------- 고마워요 카드 ---------- */
+function readParam(name) {
+  const p = new URLSearchParams(location.search).get(name);
+  if (!p) return null;
+  try { const d = b64u.dec(p); return d && d.t ? d : null; } catch { return null; }
+}
+function askThanks(b) {
+  openSheet(`${sheetHead('완독을 축하해요! 🌸')}
+    <p style="margin:0 0 16px">${b.gift.from ? `<span class="hand-name">${esc(b.gift.from)}</span>님이 ` : ''}추천해 준 <b>${esc(b.title)}</b>을(를) 다 읽었어요.<br>추천해 줘서 고맙다는 카드를 보내 볼까요?</p>
+    <button class="btn block" data-act="openThanks" data-id="${b.id}">고마워요 카드 만들기</button>
+    <button class="btn ghost block" style="margin-top:10px" data-act="closeSheet">나중에</button>`);
+}
+function openThanks(id) {
+  const b = getBook(id);
+  if (!b) return;
+  S.thx = { id, to: b.gift?.from || '', from: S.settings.cardFrom || '', msg: '추천해 준 책, 다 읽었어. 고마워!', blob: null, url: null };
+  openSheet(`${sheetHead('고마워요 카드')}
+    <div class="two">
+      <div class="field" style="margin-bottom:10px"><label for="tx-to">받는 사람</label><input class="inp" id="tx-to" data-thx="to" maxlength="14" value="${esc(S.thx.to)}" placeholder="예) 종호"></div>
+      <div class="field" style="margin-bottom:10px"><label for="tx-from">보내는 사람</label><input class="inp" id="tx-from" data-thx="from" maxlength="14" value="${esc(S.thx.from)}" placeholder="예) 민수"></div>
+    </div>
+    <div class="field" style="margin-bottom:6px"><label for="tx-msg">전하는 말</label><input class="inp read" id="tx-msg" data-thx="msg" maxlength="40" value="${esc(S.thx.msg)}"></div>
+    ${!b.rating && !b.oneLine ? '<p class="small muted" style="margin:0 0 8px">책 화면에서 내 별점과 한 줄 평을 남기면 카드에 함께 들어가요.</p>' : ''}
+    <div class="card-preview" id="thxPreview"><div class="loading">카드를 그리고 있어요…</div></div>
+    <button class="btn block" data-act="thanksKakao" id="thxKakaoBtn" style="margin-bottom:10px">카톡으로 보내기</button>
+    <div class="btn-row"><button class="btn ghost" data-act="thanksShare">${ICON.share}다른 곳에 공유·저장</button></div>`,
+    () => { if (S.thx?.url) URL.revokeObjectURL(S.thx.url); });
+  prepKakao();
+  drawThanksPreview();
+}
+const redrawThanksSoon = debounce(() => drawThanksPreview(), 450);
+async function drawThanksPreview() {
+  const st = S.thx; if (!st) return;
+  const b = getBook(st.id); if (!b) return;
+  try {
+    const cv = await drawThanks(b, st);
+    const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
+    if (st.url) URL.revokeObjectURL(st.url);
+    st.blob = blob; st.url = URL.createObjectURL(blob);
+    const p = $('#thxPreview'); if (p) p.innerHTML = `<img src="${st.url}" alt="고마워요 카드 미리보기">`;
+  } catch (e) { console.error(e); }
+}
+async function drawThanks(book, { to, from, msg }) {
+  const W = 1080, H = 1350, M = 104;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  try { await Promise.all([document.fonts.load('700 50px "Gowun Batang"'), document.fonts.load('400 50px "Gowun Batang"'), document.fonts.load('30px "Gowun Dodum"'), document.fonts.load(HAND(60))]); } catch { /* 기본 글꼴 */ }
+  const INK = '#2A2E2B', SOFT = '#6B6F68', GOLD = '#B08A4A', PEN = '#26355A';
+  x.fillStyle = '#FBF8F1'; x.fillRect(0, 0, W, H);
+  let seed = hash(book.id + 'thx');
+  const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  for (let i = 0; i < 3200; i++) { x.fillStyle = `rgba(120,100,70,${(rnd() * 0.035).toFixed(3)})`; x.fillRect(rnd() * W, rnd() * H, 2, 2); }
+  x.strokeStyle = 'rgba(176,138,74,.55)'; x.lineWidth = 2; x.strokeRect(44, 44, W - 88, H - 88);
+  x.textBaseline = 'alphabetic'; x.textAlign = 'left';
+  const d = new Date();
+  if (to) { x.font = '400 30px "Gowun Batang"'; x.fillStyle = GOLD; x.fillText('To.', M, 168); x.font = HAND(66); x.fillStyle = PEN; x.fillText(`${to}에게`, M + 62, 172); }
+  x.font = '26px "Gowun Dodum"'; x.fillStyle = SOFT; x.textAlign = 'right'; x.fillText(`${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`, W - M, 168);
+  // 큰 인사
+  x.textAlign = 'center'; x.fillStyle = INK; x.font = '700 56px "Gowun Batang"';
+  let y = 300; wrapText(x, msg || '고마워!', W - M * 2 - 40, 3).forEach((l) => { x.fillText(l, W / 2, y); y += 78; });
+  // 작은 꽃 장식
+  canvasFlower(x, W / 2, y - 10, 14, '#F4A3B6', '#FFD455', 0.2);
+  y += 50;
+  // 표지
+  const img = await loadImg(book.cover);
+  const cw = 230, ch = 334, cx0 = W / 2 - cw / 2, cy0 = y;
+  x.save(); x.shadowColor = 'rgba(42,46,43,.22)'; x.shadowBlur = 30; x.shadowOffsetY = 14; rrect(x, cx0, cy0, cw, ch, 8); x.fillStyle = '#fff'; x.fill(); x.restore();
+  x.save(); rrect(x, cx0, cy0, cw, ch, 8); x.clip();
+  if (img) { const s = Math.max(cw / img.naturalWidth, ch / img.naturalHeight); x.drawImage(img, cx0 + (cw - img.naturalWidth * s) / 2, cy0 + (ch - img.naturalHeight * s) / 2, img.naturalWidth * s, img.naturalHeight * s); }
+  else genCoverCanvas(x, book, cx0, cy0, cw, ch);
+  x.restore();
+  y = cy0 + ch + 76;
+  x.fillStyle = INK; x.font = '700 44px "Gowun Batang"'; x.fillText(wrapText(x, book.title, W - M * 2, 1)[0], W / 2, y); y += 50;
+  x.font = '28px "Gowun Dodum"'; x.fillStyle = SOFT; x.fillText(wrapText(x, (book.authors || []).join(', '), W - M * 2, 1)[0] || '', W / 2, y); y += 64;
+  if (book.rating) {
+    for (let i = 0; i < 5; i++) { const sx = W / 2 - 2 * 58 + i * 58, v = book.rating - i; canvasStar(x, sx, y - 10, 21, '#EFE9DC'); if (v >= 1) canvasStar(x, sx, y - 10, 21, GOLD); else if (v >= 0.5) { x.save(); x.beginPath(); x.rect(sx - 25, y - 35, 25, 50); x.clip(); canvasStar(x, sx, y - 10, 21, GOLD); x.restore(); } }
+    y += 62;
+  }
+  if (book.oneLine) { x.font = '700 38px "Gowun Batang"'; x.fillStyle = INK; wrapText(x, `“${book.oneLine}”`, W - M * 2 - 40, 2).forEach((l) => { x.fillText(l, W / 2, y); y += 54; }); }
+  // From + 아이콘
+  const fy = H - 190;
+  if (from) {
+    x.textAlign = 'right'; x.font = HAND(64); x.fillStyle = PEN; x.fillText(from, W - M, fy + 4);
+    const nw = x.measureText(from).width;
+    x.font = '400 30px "Gowun Batang"'; x.fillStyle = GOLD; x.fillText('From.', W - M - nw - 16, fy);
+    const fw = x.measureText('From.').width;
+    const icon = await loadOne('icons/icon-512.png', false);
+    if (icon) { const s = 76, ix = W - M - nw - 16 - fw - 56 - s / 2, iy = fy - 14 - s / 2; x.save(); x.shadowColor = 'rgba(42,46,43,.22)'; x.shadowBlur = 10; x.shadowOffsetY = 3; rrect(x, ix, iy, s, s, 18); x.fillStyle = '#fff'; x.fill(); x.restore(); x.save(); rrect(x, ix, iy, s, s, 18); x.clip(); x.drawImage(icon, ix, iy, s, s); x.restore(); }
+  }
+  x.textAlign = 'center'; x.font = '700 24px "Gowun Batang"'; x.fillStyle = 'rgba(176,138,74,.9)'; x.fillText('책봄에서 보내는 고마움', W / 2, H - 76);
+  return c;
+}
+async function uploadForKakao(objUrl) {
+  if (kakaoUpload.key === objUrl) return kakaoUpload;
+  const img = await loadOne(objUrl, false);
+  const cv = document.createElement('canvas'); cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+  cv.getContext('2d').drawImage(img, 0, 0);
+  const jpg = await new Promise((r) => cv.toBlob(r, 'image/jpeg', 0.88));
+  const dt = new DataTransfer(); dt.items.add(new File([jpg], 'chaekbom-card.jpg', { type: 'image/jpeg' }));
+  const res = await Kakao.Share.uploadImage({ file: dt.files });
+  const o = res.infos.original;
+  kakaoUpload = { key: objUrl, url: o.url, w: o.width, h: o.height };
+  return kakaoUpload;
+}
+async function markThanked(b) { if (b.gift) { b.gift.thanked = Date.now(); await saveBook(b); } }
+async function thanksKakao() {
+  const st = S.thx, btn = $('#thxKakaoBtn');
+  if (!st?.url || !btn) return;
+  if (!kakaoReady) { prepKakao(); toast('카카오톡을 준비하고 있어요. 잠시 뒤 다시 눌러 주세요'); return; }
+  const b = getBook(st.id); if (!b) return;
+  try {
+    btn.disabled = true; btn.textContent = '카톡 카드를 준비하고 있어요…';
+    const up = await uploadForKakao(st.url);
+    const d = { t: b.title, a: (b.authors || []).slice(0, 3), i: b.isbn || '', f: (st.from || '').slice(0, 14), r: +b.rating || 0, o: (b.oneLine || '').slice(0, 80), m: (st.msg || '').slice(0, 40) };
+    const link = appUrl() + '?thanks=' + b64u.enc(d);
+    const lk = { mobileWebUrl: link, webUrl: link }, home = { mobileWebUrl: appUrl(), webUrl: appUrl() };
+    Kakao.Share.sendDefault({
+      objectType: 'feed',
+      content: { title: `${st.from ? st.from + '님이' : '친구가'} 고마워요를 보냈어요`, description: `${b.title}${b.rating ? ` · ★${b.rating}` : ''}`, imageUrl: up.url, imageWidth: up.w, imageHeight: up.h, link: lk },
+      buttons: [{ title: '답장 보기', link: lk }, { title: '책봄 열기', link: home }],
+    });
+    await markThanked(b);
+  } catch (e) { console.warn(e); toast('카톡으로 보내지 못했어요. 다시 해 주세요'); }
+  finally { btn.disabled = false; btn.textContent = '카톡으로 보내기'; }
+}
+async function thanksShare() {
+  const st = S.thx; if (!st?.blob) return;
+  const b = getBook(st.id);
+  const file = new File([st.blob], `책봄-고마워요-${(b?.title || '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 20)}.png`, { type: 'image/png' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); if (b) await markThanked(b); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  downloadBlob(st.blob, file.name); if (b) await markThanked(b);
+}
+// 추천한 사람이 고마워요를 받았을 때
+async function receiveThanks(d) {
+  const b = S.books.find((x) => (d.i && x.isbn === d.i) || (x.title === d.t && (x.authors || []).join() === (d.a || []).join())) || S.books.find((x) => x.title === d.t);
+  const name = d.f || '친구';
+  if (b) {
+    b.readers = (b.readers || []).filter((r) => !(r.name === name && Math.abs((r.at || 0) - Date.now()) < 60000));
+    if (!b.readers.some((r) => r.name === name && r.oneLine === (d.o || '') && r.rating === (+d.r || 0))) {
+      b.readers.push({ name, rating: +d.r || 0, oneLine: d.o || '', msg: d.m || '', at: Date.now() });
+      await saveBook(b);
+    }
+  }
+  openSheet(`${sheetHead(`${esc(name)}님의 고마워요`)}
+    <div class="gift-quote" style="border-left-color:var(--sun)">${esc(d.m || '추천해 준 책, 다 읽었어. 고마워!')}<span>— <span class="hand-name">${esc(name)}</span></span></div>
+    <p style="margin:0 0 6px"><b>${esc(d.t)}</b>을(를) 다 읽었어요.</p>
+    ${d.r ? starsHTML(d.r, false, 16) : ''}${d.o ? `<div class="gift-q" style="margin-top:6px">“${esc(d.o)}”</div>` : ''}
+    ${b ? `<a class="btn block" style="margin-top:16px" href="#/book/${b.id}" data-act="closeSheet">책 보기</a>` : '<p class="small muted" style="margin-top:12px">내 책장에는 이 책이 없어요.</p>'}
+    <button class="btn ghost block" style="margin-top:10px" data-act="closeSheet">닫기</button>`);
 }
 
 async function shareCard() {
@@ -2005,8 +2172,10 @@ const ACTS = {
     if (!b || b.status === el.dataset.st) return;
     const finished = applyStatus(b, el.dataset.st);
     await saveBook(b);
-    if (finished) toast('완독을 축하해요! 🌸 별점과 한 줄 평을 남겨 볼까요?', 3200);
+    const ask = finished && b.gift && !b.gift.thanked;
+    if (finished && !ask) toast('완독을 축하해요! 🌸 별점과 한 줄 평을 남겨 볼까요?', 3200);
     render();
+    if (ask) setTimeout(() => askThanks(b), 500);
   },
   rate: async (el) => {
     const b = getBook(route().id);
@@ -2050,6 +2219,10 @@ const ACTS = {
   shareCard,
   kakaoCard,
   acceptGift,
+  openThanks: (el) => openThanks(el.dataset.id),
+  thanksKakao,
+  thanksShare,
+  shelfGiftOpen: (el) => { location.hash = '#/book/' + el.dataset.id; },
   shelfStatus: (el) => { S.shelf.status = el.dataset.st; render(); },
   shelfFilter: (el) => { S.shelf = { ...S.shelf, status: el.dataset.st, q: '', genre: '', tag: '' }; },
   shelfView: async (el) => { S.settings.shelfView = el.dataset.v; await saveSettings(); render(); },
@@ -2144,6 +2317,12 @@ const saveBookField = debounce(async (id, field, value) => {
 
 document.addEventListener('input', (e) => {
   const t = e.target;
+  if (t.dataset.thx && S.thx) {
+    S.thx[t.dataset.thx] = t.value.trim();
+    if (t.dataset.thx === 'from') { S.settings.cardFrom = t.value.trim(); saveSettingsSoon(); }
+    redrawThanksSoon();
+    return;
+  }
   if (t.dataset.letter && S.card) {
     S.card[t.dataset.letter] = t.value.trim();
     if (t.dataset.letter === 'from') { S.settings.cardFrom = t.value.trim(); saveSettingsSoon(); }
@@ -2228,6 +2407,8 @@ if (/KAKAOTALK/i.test(navigator.userAgent) && !sessionStorage.getItem('cb-ext'))
   render();
   const gift = readGift();
   if (gift) { clearGiftParam(); openGift(gift); }
+  const thx = readParam('thanks');
+  if (thx) { clearGiftParam(); receiveThanks(thx); }
   try { navigator.storage?.persist?.(); } catch { /* 무시 */ }
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
