@@ -467,3 +467,15 @@ details.help summary{padding:8px 0}
 
 /* 상단 로고 */
 .logo .logo-mark{width:46px;height:44px;flex:none}
+
+/* 로고 애니메이션: 책에서 줄기 → 잎 → 꽃, 그다음 살랑살랑 */
+.logo-mark .lg-plant{transform-box:view-box;transform-origin:256px 340px;animation:lgSway 4.5s ease-in-out infinite}
+.logo-mark.grow .lg-plant{animation-delay:1.8s}
+.logo-mark.grow .lg-stem{stroke-dasharray:200;animation:lgStem .9s ease-out both}
+.logo-mark.grow .lg-leaf1{transform-box:view-box;transform-origin:256px 286px;animation:lgPop .5s .55s cubic-bezier(.3,1.6,.5,1) both}
+.logo-mark.grow .lg-leaf2{transform-box:view-box;transform-origin:256px 262px;animation:lgPop .5s .75s cubic-bezier(.3,1.6,.5,1) both}
+.logo-mark.grow .lg-flower{transform-box:view-box;transform-origin:256px 144px;animation:lgPop .65s 1.05s cubic-bezier(.3,1.6,.5,1) both}
+@keyframes lgStem{from{stroke-dashoffset:200}to{stroke-dashoffset:0}}
+@keyframes lgPop{from{transform:scale(0)}to{transform:scale(1)}}
+@keyframes lgSway{0%,100%{transform:rotate(0deg)}25%{transform:rotate(-3.5deg)}75%{transform:rotate(3.5deg)}}
+@media (prefers-reduced-motion:reduce){.logo-mark *{animation:none!important}}

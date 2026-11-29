@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '1.0';
+const APP_VERSION = '1.1';
 const viaProxy = (u) => SEARCH_PROXY.replace(/\/$/, '') + '/img?url=' + encodeURIComponent(u);
 const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
@@ -153,17 +153,22 @@ function sproutSVG(stage = 0) {
     ${G(pot + plant)}</svg>`;
 }
 
+let logoGrown = false; // 앱을 열 때 한 번만 자라는 모습
 function logoSVG() {
+  const grow = !logoGrown && route().view === 'home';
+  if (grow) logoGrown = true;
   // 홈 화면 아이콘과 같은 그림 (책에서 피어난 꽃)
   const petals = [[256, 104, 0], [296, 133, 72], [281, 180, 144], [231, 180, 216], [216, 133, 288]]
     .map(([x, y, r]) => `<ellipse cx="${x}" cy="${y}" rx="30" ry="24" transform="rotate(${r} ${x} ${y})"/>`).join('');
   const leaf = 'M0 0 Q12 -13 30 -4 Q15 9 0 0Z';
-  return `<svg class="logo-mark" viewBox="52 62 408 384" aria-hidden="true">
+  return `<svg class="logo-mark${grow ? ' grow' : ''}" viewBox="52 62 408 384" aria-hidden="true">
     <g stroke="#1E2320" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
-      <path class="lg-stem" d="M256 340 C250 280 262 230 256 168" fill="none"/>
-      <path class="lg-leaf" transform="translate(256 286) rotate(-165) scale(3.3)" d="${leaf}" fill="#8CC56B" stroke-width="4.6"/>
-      <path class="lg-leaf" transform="translate(256 262) rotate(-18) scale(3.3)" d="${leaf}" fill="#8CC56B" stroke-width="4.6"/>
-      <g class="lg-flower"><g fill="#F4A3B6">${petals}</g><circle cx="256" cy="144" r="22" fill="#FFD455"/></g>
+      <g class="lg-plant">
+        <path class="lg-stem" d="M256 340 C250 280 262 230 256 168" fill="none"/>
+        <g class="lg-leaf1"><path transform="translate(256 286) rotate(-165) scale(3.3)" d="${leaf}" fill="#8CC56B" stroke-width="4.6"/></g>
+        <g class="lg-leaf2"><path transform="translate(256 262) rotate(-18) scale(3.3)" d="${leaf}" fill="#8CC56B" stroke-width="4.6"/></g>
+        <g class="lg-flower"><g fill="#F4A3B6">${petals}</g><circle cx="256" cy="144" r="22" fill="#FFD455"/></g>
+      </g>
       <path d="M70 348 Q160 306 256 348 Q352 306 442 348 L442 430 Q352 388 256 430 Q160 388 70 430Z" fill="#FFFDF8"/>
       <path d="M256 348 V430"/>
     </g></svg>`;
