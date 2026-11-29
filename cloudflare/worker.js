@@ -5,6 +5,7 @@
  * - 같은 검색은 하루 동안 저장해 두어 카카오 검색 횟수를 아껴요.
  *
  * 사용: GET https://<워커주소>/search?query=어린왕자&target=isbn(선택)
+ *       GET https://<워커주소>/img?url=<카카오 표지 주소>  (서평 카드에 표지를 넣기 위해)
  */
 const ALLOWED_ORIGINS = [
   'https://jongho88.github.io',
@@ -27,6 +28,27 @@ function json(body, status, origin, extra = {}) {
   });
 }
 
+// 카카오·다음 표지 그림만 대신 받아 와요
+async function coverImage(url, origin, ctx) {
+  if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: 'origin' }, 403, origin);
+  let src;
+  try { src = new URL(url.searchParams.get('url') || ''); } catch { return json({ error: 'url' }, 400, origin); }
+  if (!/^https?:$/.test(src.protocol) || !/(^|\.)(kakaocdn\.net|daumcdn\.net)$/.test(src.hostname)) {
+    return json({ error: 'host' }, 403, origin);
+  }
+  const cache = caches.default;
+  const cacheKey = new Request('https://chaekbom-cover.cache/' + encodeURIComponent(src.toString()));
+  let res = await cache.match(cacheKey);
+  if (!res) {
+    const r = await fetch(src.toString());
+    const type = r.headers.get('Content-Type') || '';
+    if (!r.ok || !type.startsWith('image/')) return json({ error: 'image', status: r.status }, 502, origin);
+    res = new Response(await r.arrayBuffer(), { headers: { 'Content-Type': type, 'Cache-Control': 'public, max-age=604800' } });
+    ctx.waitUntil(cache.put(cacheKey, res.clone()));
+  }
+  return new Response(res.body, { status: 200, headers: { 'Content-Type': res.headers.get('Content-Type') || 'image/jpeg', 'Cache-Control': 'public, max-age=604800', ...cors(origin) } });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const origin = request.headers.get('Origin') || '';
@@ -34,6 +56,7 @@ export default {
     if (request.method !== 'GET') return json({ error: 'method' }, 405, origin);
 
     const url = new URL(request.url);
+    if (url.pathname === '/img') return coverImage(url, origin, ctx);
     if (url.pathname !== '/search') return json({ ok: true, app: 'chaekbom-search' }, 200, origin);
     if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: 'origin' }, 403, origin);
     if (!env.KAKAO_KEY) return json({ error: 'nokey' }, 500, origin);

@@ -38,6 +38,8 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
+const APP_VERSION = '1.0';
+const viaProxy = (u) => SEARCH_PROXY.replace(/\/$/, '') + '/img?url=' + encodeURIComponent(u);
 const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
 /* ---------- 상태 ---------- */
@@ -668,7 +670,7 @@ VIEWS.settings = () => {
   <section class="sec"><div class="card">
     <div class="set-row"><span>책 ${S.books.length}권 · 문장 ${S.quotes.length}개</span><button class="btn sm danger" data-act="resetAll">모든 기록 지우기</button></div>
   </div></section>
-  <p class="center small muted">책봄 v11 · 봄처럼 한 페이지씩</p>`;
+  <p class="center small muted">책봄 ${APP_VERSION} · 봄처럼 한 페이지씩</p>`;
 };
 
 /* =========================================================
@@ -905,7 +907,8 @@ async function submitBookForm() {
 }
 // 검색 표지를 기기에 저장(가능할 때만): 오프라인·카드 만들기용
 async function cacheCover(id, url) {
-  const tries = [url.replace(/\/R\d+x\d+(\.q\d+)?\//, '/R300x430.q85/'), url];
+  const big = url.replace(/\/R\d+x\d+(\.q\d+)?\//, '/R300x430.q85/');
+  const tries = [viaProxy(big), viaProxy(url), url];
   for (const u of tries) {
     try {
       const r = await fetch(u, { mode: 'cors' });
@@ -918,6 +921,10 @@ async function cacheCover(id, url) {
       return;
     } catch { /* 이 서버가 허용하지 않으면 주소 그대로 둠 */ }
   }
+}
+// 인터넷 주소로만 남아 있는 표지를 기기에 저장 (카드 만들기·오프라인용)
+async function saveRemoteCovers() {
+  for (const b of S.books.filter((x) => x.cover && /^https?:/.test(x.cover))) await cacheCover(b.id, b.cover);
 }
 function resizeImage(blob, maxW = 420) {
   return new Promise((res, rej) => {
@@ -1052,15 +1059,20 @@ function downloadBlob(blob, name) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
-function loadImg(src) {
+function loadOne(src, cors) {
   return new Promise((res) => {
-    if (!src) return res(null);
     const img = new Image();
-    if (!src.startsWith('data:')) img.crossOrigin = 'anonymous';
+    if (cors) img.crossOrigin = 'anonymous';
     img.onload = () => res(img);
     img.onerror = () => res(null);
     img.src = src;
   });
+}
+// 카드에 넣을 표지: 기기에 저장된 그림 → 중간 서버를 거친 그림 → 원래 주소 순서로 시도
+async function loadImg(src) {
+  if (!src) return null;
+  if (src.startsWith('data:')) return loadOne(src, false);
+  return (await loadOne(viaProxy(src), true)) || (await loadOne(src, true));
 }
 function hexA(hex, a) {
   const n = parseInt(hex.slice(1), 16);
@@ -1498,6 +1510,7 @@ function applyTheme() {
     await loadAll();
     applyTheme();
     if ('kakaoKey' in S.settings) { delete S.settings.kakaoKey; saveSettings(); } // 예전 개인 키 정리
+    setTimeout(saveRemoteCovers, 3000);
   } catch (e) {
     console.error(e);
     $('#main').innerHTML = `<div class="card empty">${springSVG()}<p>저장 공간을 열 수 없어요.<br>개인정보 보호 브라우징을 끄고 다시 열어 주세요.</p></div>`;
