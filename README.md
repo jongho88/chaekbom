@@ -22,9 +22,9 @@
 4. 1~2분 뒤 `https://<아이디>.github.io/chaekbom/` 에서 열려요.
 5. 아이폰 Safari로 열고 **공유 → 홈 화면에 추가**.
 
-## 카카오 키
-앱의 **설정 → 카카오 책 검색**에 REST API 키를 넣어요.
-키는 코드에 들어가지 않고, 각 기기에만 저장됩니다.
+## 책 검색
+카카오 책 검색은 Cloudflare Worker(`cloudflare/worker.js`)를 거쳐요.
+카카오 REST API 키는 Worker의 비밀값 `KAKAO_KEY`에만 있고, 앱 코드에는 들어가지 않아요.
 
 ## 파일
 | 파일 | 역할 |

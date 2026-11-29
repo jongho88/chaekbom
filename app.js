@@ -28,16 +28,16 @@ const STATUS = {
 const STATUS_KEYS = ['want', 'reading', 'done', 'stopped'];
 const DEFAULT_GENRES = ['소설', '에세이', '시', '인문', '역사', '과학', '경제·경영', '자기계발', '신앙', '어린이', '기타'];
 const DEFAULT_SETTINGS = {
-  kakaoKey: '', goals: {}, genres: DEFAULT_GENRES, lastBackupAt: null, booksAtBackup: 0,
+  goals: {}, genres: DEFAULT_GENRES, lastBackupAt: null, booksAtBackup: 0,
   backupSnoozeUntil: 0, shelfView: 'shelf', installDismissed: false, theme: 'store',
 };
 const COVER_PALETTES = [
   ['#FDE3EA', '#F4A3B6'], ['#E3F2D3', '#7DB860'], ['#FFF2BF', '#F2C230'],
   ['#DDF0F3', '#7CC2CF'], ['#F1E6FA', '#C2A0DC'], ['#FFE6D5', '#F2A779'],
 ];
-// 책 검색 중간 서버(Cloudflare Worker) 주소. 비어 있으면 설정의 개인 키만 사용해요.
+// 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
-const canSearch = () => !!((S.settings.kakaoKey || '').trim() || SEARCH_PROXY);
+const canSearch = () => !!SEARCH_PROXY;
 const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
 /* ---------- 상태 ---------- */
@@ -630,23 +630,6 @@ VIEWS.settings = () => {
       <p class="small muted" style="margin:10px 0 0">카톡으로 보내기를 누르면 공유 창이 열려요. 거기서 <b>카카오톡</b>을 고르면 돼요.</p>
     </div></section>
 
-  <section class="sec"><div class="sec-h"><h2>${SEC.key}카카오 책 검색</h2></div>
-    <div class="card">
-      <div class="field" style="margin-bottom:10px"><label for="s-key">REST API 키</label>
-        <input class="inp" id="s-key" data-set="kakaoKey" placeholder="32자리 키를 붙여 넣어 주세요" value="${esc(st.kakaoKey)}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-      <button class="btn sm" data-act="testKey">연결 확인하기</button>
-      <span class="small muted" style="margin-left:6px">${st.kakaoKey ? '내 키로 검색해요' : SEARCH_PROXY ? '책봄 서버로 검색해요 (키 없어도 돼요)' : '아직 키가 없어요'}</span>
-      <details class="help"><summary>키 받는 방법 (무료)</summary>
-        <ol class="steps">
-          <li><b>developers.kakao.com</b>에 카카오 계정으로 로그인해요.</li>
-          <li>위쪽 <b>내 애플리케이션</b> → <b>애플리케이션 추가하기</b>를 눌러요. 앱 이름은 "책봄"처럼 아무거나 괜찮아요.</li>
-          <li>만든 앱을 열고 <b>앱 키</b> 메뉴에서 <b>REST API 키</b>를 복사해요.</li>
-          <li>위 칸에 붙여 넣고 <b>연결 확인하기</b>를 눌러요.</li>
-        </ol>
-        <p class="small muted">키는 이 기기에만 저장되고, 책을 검색할 때 카카오에만 보내져요.</p>
-      </details>
-    </div></section>
-
   <section class="sec"><div class="sec-h"><h2>${SEC.sprout}독서 목표</h2></div>
     <div class="card"><div class="set-row"><span>${y}년 목표</span>
       <span class="inline" style="align-items:center"><input class="inp" style="width:90px;text-align:center" type="number" inputmode="numeric" min="0" max="999" data-goal="${y}" value="${st.goals[y] || ''}" placeholder="0">권</span></div></div></section>
@@ -659,7 +642,7 @@ VIEWS.settings = () => {
 
   <section class="sec"><div class="sec-h"><h2>${SEC.box}백업</h2></div>
     <div class="card">
-      <p class="small muted" style="margin-top:0">기록은 이 기기 안에만 있어요. 가끔 백업 파일을 만들어 <b>iCloud Drive</b>나 메일에 보관해 두세요. 표지 사진과 문장, 카카오 키도 함께 담겨요.</p>
+      <p class="small muted" style="margin-top:0">기록은 이 기기 안에만 있어요. 가끔 백업 파일을 만들어 <b>iCloud Drive</b>나 메일에 보관해 두세요. 표지 사진과 문장도 함께 담겨요.</p>
       <div class="set-row"><span>마지막 백업</span><b>${st.lastBackupAt ? fmtDate(isoDate(st.lastBackupAt)) : '아직 없음'}</b></div>
       <div class="btn-row" style="margin-top:10px">
         <button class="btn sun" data-act="exportBackup">${ICON.share}백업 만들기</button>
@@ -679,7 +662,7 @@ VIEWS.settings = () => {
   <section class="sec"><div class="card">
     <div class="set-row"><span>책 ${S.books.length}권 · 문장 ${S.quotes.length}개</span><button class="btn sm danger" data-act="resetAll">모든 기록 지우기</button></div>
   </div></section>
-  <p class="center small muted">책봄 v8 · 봄처럼 한 페이지씩</p>`;
+  <p class="center small muted">책봄 v9 · 봄처럼 한 페이지씩</p>`;
 };
 
 /* =========================================================
@@ -741,15 +724,12 @@ function flashSaved() {
    카카오 책 검색
    ========================================================= */
 async function kakaoSearch(query, target) {
-  const key = (S.settings.kakaoKey || '').trim();
-  if (!key && !SEARCH_PROXY) throw new Error('NOKEY');
-  const u = new URL(key ? 'https://dapi.kakao.com/v3/search/book' : SEARCH_PROXY.replace(/\/$/, '') + '/search');
+  if (!SEARCH_PROXY) throw new Error('NOKEY');
+  const u = new URL(SEARCH_PROXY.replace(/\/$/, '') + '/search');
   u.searchParams.set('query', query);
-  if (key) u.searchParams.set('size', '20');
   if (target) u.searchParams.set('target', target);
   let r;
-  try { r = await fetch(u, key ? { headers: { Authorization: 'KakaoAK ' + key } } : {}); } catch { throw new Error('NET'); }
-  if (r.status === 401 || r.status === 403) throw new Error('BADKEY');
+  try { r = await fetch(u); } catch { throw new Error('NET'); }
   if (!r.ok) throw new Error('HTTP' + r.status);
   const j = await r.json();
   return (j.documents || []).map((d) => ({
@@ -759,23 +739,21 @@ async function kakaoSearch(query, target) {
 }
 function pickIsbn(s) { const parts = String(s || '').split(/\s+/).filter(Boolean); return parts.find((p) => p.length === 13) || parts[0] || ''; }
 function kakaoErrMsg(e) {
-  return { NOKEY: '설정에서 카카오 API 키를 먼저 넣어 주세요.', BADKEY: '카카오 키가 맞지 않아요. 설정에서 다시 확인해 주세요.', NET: '인터넷 연결을 확인해 주세요.' }[e.message] || '검색 중 문제가 생겼어요. 잠시 후 다시 해 주세요.';
+  return { NET: '인터넷 연결을 확인해 주세요.' }[e.message] || '지금은 검색이 잘 안 돼요. 잠시 후 다시 하거나 직접 입력해 주세요.';
 }
 
 /* =========================================================
    책 추가 흐름
    ========================================================= */
 function openAdd() {
-  const noKey = !canSearch();
   openSheet(`${sheetHead('책 추가하기')}
-    ${noKey ? `<div class="banner" style="margin-bottom:12px"><div class="bi">${SEC.key}</div><div class="bt"><b>검색하려면 카카오 키가 필요해요</b><a class="link" href="#/settings" data-act="closeSheet">설정에서 키 넣기</a> · 지금은 직접 입력할 수 있어요.</div></div>` : ''}
     <form data-form="search"><label class="search">${ICON.search}<input id="addQ" type="search" placeholder="책 제목이나 저자" autocomplete="off" enterkeyhint="search"></label></form>
     <div class="add-actions">
       <button class="btn" data-act="openScan">${ICON.barcode}바코드 찍기</button>
       <button class="btn ghost" data-act="manualAdd">${ICON.pencil}직접 입력</button>
     </div>
     <div class="results" id="results"></div>`);
-  if (!noKey) setTimeout(() => $('#addQ')?.focus(), 250);
+  setTimeout(() => $('#addQ')?.focus(), 250);
 }
 async function doSearch(q) {
   const box = $('#results');
@@ -850,7 +828,6 @@ async function onIsbn(code) {
   code = code.replace(/[^0-9Xx]/g, '');
   const have = S.books.find((b) => b.isbn === code);
   if (have) { closeSheet(); toast('이미 책장에 있는 책이에요 📚'); location.hash = '#/book/' + have.id; return; }
-  if (!canSearch()) { toast('카카오 키가 없어 직접 입력으로 넘어가요'); openBookForm({ isbn: code }); return; }
   openSheet(`${sheetHead('책을 찾고 있어요')}<p class="center muted">ISBN ${esc(code)}</p>`);
   try {
     const res = await kakaoSearch(code, 'isbn');
@@ -1403,11 +1380,6 @@ const ACTS = {
   snoozeBackup: async () => { S.settings.backupSnoozeUntil = Date.now() + 3 * 864e5; await saveSettings(); render(); },
   exportBackup,
   importBackup: () => $('#fileBackup').click(),
-  testKey: async () => {
-    const inp = $('#s-key');
-    if (inp) { S.settings.kakaoKey = inp.value.trim(); await saveSettings(); }
-    try { const r = await kakaoSearch('어린 왕자'); toast(`연결 성공! 🌸 (검색 결과 ${r.length}권)`); } catch (e) { toast(kakaoErrMsg(e), 3200); }
-  },
   delGenre: async (el) => { S.settings.genres.splice(+el.dataset.i, 1); await saveSettings(); render(); },
   resetAll: async () => {
     if (!confirm('모든 책과 서평, 문장을 지울까요?\n되돌릴 수 없어요. 먼저 백업하는 것을 권해요.')) return;
@@ -1519,6 +1491,7 @@ function applyTheme() {
     await DB.open();
     await loadAll();
     applyTheme();
+    if ('kakaoKey' in S.settings) { delete S.settings.kakaoKey; saveSettings(); } // 예전 개인 키 정리
   } catch (e) {
     console.error(e);
     $('#main').innerHTML = `<div class="card empty">${springSVG()}<p>저장 공간을 열 수 없어요.<br>개인정보 보호 브라우징을 끄고 다시 열어 주세요.</p></div>`;
