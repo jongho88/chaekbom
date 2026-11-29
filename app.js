@@ -36,7 +36,7 @@ const COVER_PALETTES = [
   ['#DDF0F3', '#7CC2CF'], ['#F1E6FA', '#C2A0DC'], ['#FFE6D5', '#F2A779'],
 ];
 // 책 검색 중간 서버(Cloudflare Worker) 주소. 비어 있으면 설정의 개인 키만 사용해요.
-const SEARCH_PROXY = '';
+const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!((S.settings.kakaoKey || '').trim() || SEARCH_PROXY);
 const ZXING_URL = 'https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js';
 
@@ -679,7 +679,7 @@ VIEWS.settings = () => {
   <section class="sec"><div class="card">
     <div class="set-row"><span>책 ${S.books.length}권 · 문장 ${S.quotes.length}개</span><button class="btn sm danger" data-act="resetAll">모든 기록 지우기</button></div>
   </div></section>
-  <p class="center small muted">책봄 v7 · 봄처럼 한 페이지씩</p>`;
+  <p class="center small muted">책봄 v8 · 봄처럼 한 페이지씩</p>`;
 };
 
 /* =========================================================
