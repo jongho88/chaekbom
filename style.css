@@ -495,3 +495,12 @@ details.help summary{padding:8px 0}
 .gift-who{font-size:14px;color:var(--ink-soft);margin:4px 2px 8px}
 .gift-group .list-item{margin-bottom:8px}
 .reader{margin-bottom:8px;display:flex;flex-direction:column;gap:4px}
+
+/* 문장집 만들기 입구 */
+.qbook-entry{display:flex;align-items:center;gap:12px;width:100%;margin-top:12px;padding:12px 14px;background:var(--paper);border:1.5px solid var(--line);border-radius:16px;text-align:left;color:var(--ink);font:inherit;cursor:pointer}
+.qbook-entry .qb-ic{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:12px;background:#F1F6EF}
+.qbook-entry .qb-ic svg{width:24px;height:24px}
+.qbook-entry > span:nth-child(2){flex:1;display:flex;flex-direction:column;gap:2px}
+.qbook-entry .qb-go{font-size:22px;color:var(--ink-soft)}
+[data-theme="store"] .qbook-entry{border:1px solid var(--line);border-radius:12px;background:#fff}
+[data-theme="store"] .qbook-entry b{font-family:"Gowun Batang",serif}

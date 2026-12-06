@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '2.6';
+const APP_VERSION = '2.7';
 // 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
 const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
 const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
@@ -621,6 +621,7 @@ function monthChart(m, cur) {
 VIEWS.quotes = () => `
   <header class="top"><div><h1 class="page-title">마음에 든 문장</h1><p class="page-sub">${S.quotes.length}개의 문장이 모여 있어요</p></div></header>
   <label class="search">${ICON.search}<input id="quoteQ" type="search" placeholder="문장이나 책 제목으로 찾기" value="${esc(S.quoteQ)}" autocomplete="off"></label>
+  ${S.quotes.length ? `<button class="qbook-entry" data-act="openQBook"><span class="qb-ic">${SEC.book}</span><span><b>문장집 만들기</b><span class="small muted">모은 문장을 PDF 책으로 엮어요</span></span><span class="qb-go">›</span></button>` : ''}
   <div id="quoteList" style="margin-top:14px"></div>`;
 function renderQuoteList() {
   const el = $('#quoteList');
@@ -638,6 +639,81 @@ function renderQuoteList() {
     return [x.text, x.note, b && b.title, b && (b.authors || []).join(' ')].join(' ').toLowerCase().includes(q);
   });
   el.innerHTML = list.length ? list.map((x) => quoteItemHTML(x, true)).join('') : `<p class="center muted">찾는 문장이 없어요.</p>`;
+}
+
+/* ----- 문장집 PDF ----- */
+function loadJS(src, ready) {
+  return new Promise((res, rej) => {
+    if (ready()) return res();
+    const s = document.createElement('script');
+    s.src = src; s.onload = () => res(); s.onerror = () => rej(new Error('script'));
+    document.head.appendChild(s);
+  });
+}
+const qbYears = () => [...new Set(S.quotes.map((q) => new Date(q.createdAt).getFullYear()))].sort((a, b) => b - a);
+const qbQuotes = (y) => S.quotes.filter((q) => new Date(q.createdAt).getFullYear() === y && (q.text || '').trim());
+function openQBook() {
+  const years = qbYears();
+  const now = new Date().getFullYear();
+  const y = years.includes(S.qb?.year) ? S.qb.year : (years.includes(now) ? now : years[0]);
+  S.qb = { year: y, url: null, blob: null };
+  openSheet(`${sheetHead('문장집 만들기')}
+    <p class="small muted" style="margin:-4px 0 14px">모은 문장을 날짜 순서대로 엮어 Letter 1/2 크기(5.5×8.5인치) PDF 책으로 만들어요. 표지, 차례, 마지막 쪽이 함께 들어가요.</p>
+    ${years.length > 1 ? `<div class="chips" style="padding-top:0">${years.map((yy) => `<button class="chip${yy === y ? ' on' : ''}" data-act="qbYear" data-y="${yy}">${yy}년</button>`).join('')}</div>` : ''}
+    <div class="field"><label for="qb-title">책 제목</label><input class="inp read" id="qb-title" maxlength="20" value="${esc(S.settings.qbookTitle || '나의 문장집')}"></div>
+    <div class="field"><label for="qb-name">표지에 들어갈 이름 (선택)</label><input class="inp hand" id="qb-name" maxlength="14" placeholder="예) 종호" value="${esc(S.settings.cardFrom || '')}"></div>
+    <p class="small center" id="qbCount" style="margin:4px 0 12px">${qbCountText(y)}</p>
+    <button class="btn block" data-act="makeQBook" id="qbMake">PDF 만들기</button>
+    <div id="qbDone" hidden style="margin-top:12px">
+      <div class="btn-row"><button class="btn" data-act="shareQBook">${ICON.share}저장·공유</button><a class="btn ghost" id="qbOpen" target="_blank" rel="noopener">열어 보기</a></div>
+      <p class="small muted center" id="qbInfo" style="margin:8px 0 0"></p>
+    </div>
+    <p class="small muted center" style="margin-top:12px">처음 만들 때는 글꼴(약 20MB)을 한 번 내려받아요. 와이파이에서 만들면 좋아요.</p>`,
+  () => { if (S.qb?.url) URL.revokeObjectURL(S.qb.url); S.qb = { year: S.qb?.year }; });
+}
+function qbCountText(y) {
+  const qs = qbQuotes(y);
+  const nb = new Set(qs.map((q) => q.bookId)).size;
+  return qs.length ? `${y}년, <b>${nb}권</b>의 책에서 모은 <b>${qs.length}개</b>의 문장이 들어가요.` : `${y}년에 모은 문장이 없어요.`;
+}
+async function makeQBook() {
+  const btn = $('#qbMake'); if (!btn || btn.disabled) return;
+  const qs = qbQuotes(S.qb.year);
+  if (!qs.length) { toast('이 해에 모은 문장이 없어요'); return; }
+  const title = ($('#qb-title').value.trim() || '나의 문장집').slice(0, 20);
+  const name = $('#qb-name').value.trim();
+  S.settings.qbookTitle = title; if (name) S.settings.cardFrom = name; saveSettings();
+  btn.disabled = true; $('#qbDone').hidden = true;
+  const say = (m) => { btn.textContent = m; };
+  try {
+    say('준비하고 있어요…');
+    await loadJS('vendor/pdf-lib.min.js', () => window.PDFLib);
+    await loadJS('qbook.js?v=' + APP_VERSION, () => window.makeQuoteBook);
+    const quotes = qs.map((q) => { const b = getBook(q.bookId) || {}; return { ...q, book: { title: b.title || '', authors: b.authors || [] } }; });
+    const r = await window.makeQuoteBook({ title, name, year: S.qb.year, quotes }, say);
+    if (!S.qb) return;
+    if (S.qb.url) URL.revokeObjectURL(S.qb.url);
+    S.qb.blob = new Blob([r.bytes], { type: 'application/pdf' });
+    S.qb.url = URL.createObjectURL(S.qb.blob);
+    S.qb.name = `${title.replace(/[\\/:*?"<>|\s]+/g, '_')}-${S.qb.year}.pdf`;
+    $('#qbOpen').href = S.qb.url;
+    $('#qbInfo').textContent = `${r.pages}쪽 · ${Math.max(1, Math.round(r.bytes.length / 1024))}KB`;
+    $('#qbDone').hidden = false;
+    say('다시 만들기');
+    toast('문장집이 완성됐어요 📖');
+  } catch (e) {
+    console.error(e);
+    say('PDF 만들기');
+    toast(navigator.onLine ? '문장집을 만들지 못했어요. 다시 해 볼까요?' : '처음 만들 때는 인터넷 연결이 필요해요');
+  } finally { if ($('#qbMake')) $('#qbMake').disabled = false; }
+}
+async function shareQBook() {
+  if (!S.qb?.blob) return;
+  const file = new File([S.qb.blob], S.qb.name, { type: 'application/pdf' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: S.qb.name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  downloadBlob(S.qb.blob, S.qb.name);
 }
 
 /* ----- 설정 ----- */
@@ -2217,6 +2293,10 @@ const ACTS = {
     drawCurrentCard();
   },
   shareCard,
+  openQBook,
+  makeQBook,
+  shareQBook,
+  qbYear: (el) => { S.qb.year = +el.dataset.y; $$('[data-act="qbYear"]').forEach((c) => c.classList.toggle('on', c === el)); $('#qbCount').innerHTML = qbCountText(S.qb.year); $('#qbDone').hidden = true; },
   kakaoCard,
   acceptGift,
   openThanks: (el) => openThanks(el.dataset.id),
