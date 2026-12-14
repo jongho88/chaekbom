@@ -38,7 +38,7 @@ const COVER_PALETTES = [
 // 책 검색 중간 서버(Cloudflare Worker). 카카오 키는 서버에만 있어요.
 const SEARCH_PROXY = 'https://chaekbom-search.jongho88.workers.dev';
 const canSearch = () => !!SEARCH_PROXY;
-const APP_VERSION = '2.7';
+const APP_VERSION = '2.8';
 // 카카오톡 공유 (JavaScript 키는 웹에 공개해도 되는 키예요)
 const KAKAO_JS_KEY = 'f15dc7f92a79c3dae7855c1140eb819b';
 const KAKAO_SDK = 'https://t1.kakaocdn.net/kakao_js_sdk/2.8.2/kakao.min.js';
@@ -731,6 +731,12 @@ VIEWS.settings = () => {
       <button class="theme-opt${st.theme === 'spring' ? ' on' : ''}" data-act="setTheme" data-t="spring" aria-pressed="${st.theme === 'spring'}">
         <span class="sw" style="background:radial-gradient(circle at 25% 35%,#F4A3B6 0 14%,transparent 15%),radial-gradient(circle at 70% 60%,#FFD455 0 12%,transparent 13%),linear-gradient(135deg,#FDE3EA,#FFF8EC 50%,#E3F2D3)"></span>
         <b>봄 들판</b><span class="small muted">수채화 일러스트, 둥근 서체</span></button>
+    </div></section>
+
+  <section class="sec"><div class="card coffee-card">
+      <b class="coffee-h">책봄이 마음에 드셨나요?</b>
+      <p class="small muted" style="margin:4px 0 12px">책봄은 무료예요. 마음이 닿으면 응원해 주세요.</p>
+      <a class="coffee" href="https://buymeacoffee.com/jongho88" target="_blank" rel="noopener"><span aria-hidden="true">☕</span>커피 한 잔 사주기</a>
     </div></section>
 
   <section class="sec"><div class="sec-h"><h2>${SEC.phone}친구에게 알려 주기</h2></div>

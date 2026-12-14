@@ -504,3 +504,10 @@ details.help summary{padding:8px 0}
 .qbook-entry .qb-go{font-size:22px;color:var(--ink-soft)}
 [data-theme="store"] .qbook-entry{border:1px solid var(--line);border-radius:12px;background:#fff}
 [data-theme="store"] .qbook-entry b{font-family:"Gowun Batang",serif}
+
+/* 커피 한 잔 */
+.coffee-card .coffee-h{font-size:17px}
+[data-theme="store"] .coffee-card .coffee-h{font-family:"Gowun Batang",serif}
+.coffee{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;border-radius:12px;background:#FFDD00;border:1px solid #E6C700;color:#191600;font-weight:700;font-size:15px;text-decoration:none}
+.coffee span{font-size:18px}
+.coffee:active{transform:scale(.98)}
