@@ -508,6 +508,6 @@ details.help summary{padding:8px 0}
 /* 커피 한 잔 */
 .coffee-card .coffee-h{font-size:17px}
 [data-theme="store"] .coffee-card .coffee-h{font-family:"Gowun Batang",serif}
-.coffee{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;border-radius:12px;background:#FFDD00;border:1px solid #E6C700;color:#191600;font-weight:700;font-size:15px;text-decoration:none}
+.coffee{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px;border-radius:12px;background:#6F4E37;border:1px solid #5A3D2B;color:#FFF8EE;font-weight:700;font-size:15px;text-decoration:none}
 .coffee span{font-size:18px}
 .coffee:active{transform:scale(.98)}
